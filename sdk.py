@@ -726,7 +726,7 @@ class CredentialConnectRequest(TypedDict, total=False):
 # CredentialCompleteOAuthRequest is what the provider's redirect delivered:
 # the code and state, the PKCE verifier the client kept, and every other
 # query param the callback carried (QuickBooks' realmId, Shopify's shop),
-# which a scheme reads as {{callback.*}}.
+# which an auth method reads as {{callback.*}}.
 class CredentialCompleteOAuthRequest(TypedDict, total=False):
     provider: str
     type: str
@@ -983,12 +983,12 @@ class CredentialRequirement(TypedDict, total=False):
     # agent's credentials, which its sandboxes get); an app's or an MCP
     # server's entry with a mode is refused (ValidateNoMode).
     mode: SandboxCredentialMode
-    # The rest describe the platform api_key scheme a platform app's deploy
-    # catalogues for the slug: set on the scheme it creates, and filled into
+    # The rest describe the platform api_key provider a platform app's deploy
+    # catalogues for the slug: set on the provider it creates, and filled into
     # an existing one only where that is still empty (an admin's edit
     # stands). Any other deploy ignores them.
     # 
-    # DisplayName is the scheme's name ("Claude Code"); at most
+    # DisplayName is the provider's name ("Claude Code"); at most
     # MaxCredentialDisplayName characters.
     display_name: str
     # ConnectionScope is who a connection belongs to: team (empty) or user.
@@ -996,7 +996,7 @@ class CredentialRequirement(TypedDict, total=False):
     # Instructions tell a person how to get the key (markdown, at most
     # MaxAuthProviderInstructions characters).
     instructions: str
-    # DocsURL is the scheme's documentation link.
+    # DocsURL is the provider's documentation link.
     docs_url: str
     # ExpiresAfterDays is how long a saved key lasts: it counts as expired
     # this many days after it is saved. 0 is never; at most
@@ -1664,7 +1664,7 @@ class CredentialConfigDTO(TypedDict, total=False):
     icon_url: str
     how_it_works: List[str]
     # Instructions tell a person how to get what this credential asks for
-    # (markdown, links allowed): the auth scheme's.
+    # (markdown, links allowed): the auth provider's.
     instructions: str
     docs_url: str
     secret_fields: List[SecretFieldConfig]
@@ -1743,7 +1743,7 @@ class SecretFieldConfig(TypedDict, total=False):
     # Plain: the value is not a secret (shared.SecretField.Plain), a
     # setting the form may show as typed.
     plain: bool
-    # Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+    # Pattern is the method field's pattern (shared.SecretField.Pattern).
     pattern: str
 
 # SearchRequest represents a search request.
@@ -2819,7 +2819,7 @@ SetupAction = TypedDict('SetupAction', {
     # ProviderWebsite is where the logo of a provider the platform does not
     # list comes from; sent back when the keys are saved.
     'provider_website': 'str',
-    # Instructions tell a person how to get what the provider's scheme
+    # Instructions tell a person how to get what the provider
     # asks for (markdown, links allowed).
     'instructions': 'str',
     # Or is another way to meet the requirement: an add_secret pasting
@@ -3671,7 +3671,7 @@ class A2UISurface(TypedDict, total=False):
     dataModel: Any
 
 # SecretField is one value a person pastes to connect an api_key or http
-# scheme: its vault key and how the form asks for it. Several fields make
+# method: its vault key and how the form asks for it. Several fields make
 # a multi-secret provider (Kling's access and secret key).
 class SecretField(TypedDict, total=False):
     key: str
@@ -3690,8 +3690,8 @@ class SecretField(TypedDict, total=False):
     # instead of failing the first run ("^sk-ant-oat01-").
     pattern: str
 
-# AuthMethodSign is one key pair a scheme signs requests with
-# (AuthMethod.Sign), and how: which of the scheme's fields is the access
+# AuthMethodSign is one key pair a method signs requests with
+# (AuthMethod.Sign), and how: which of the method's fields is the access
 # key id (sent in the clear, in the request's Authorization) and which
 # the secret key, the hosts the pair signs toward, and the signature
 # itself as data. Preset names a vendor's parameter set (SignPresets); a
@@ -3712,7 +3712,7 @@ class AuthMethodSign(TypedDict, total=False):
     region: str
     service: str
     # Hosts are the hosts this pair signs toward, each exact; empty is
-    # the scheme's Hosts. One of the two is required.
+    # the method's Hosts. One of the two is required.
     hosts: List[str]
     # The parameters (SignParams says what each does). The four that may
     # be empty on purpose are pointers: "" overrides a preset's value,
@@ -3732,7 +3732,7 @@ class AuthMethodSign(TypedDict, total=False):
     host: str
     token_header: Optional[str]
 
-# AuthMethodJWT is the token a scheme's key is made as (AuthMethod.JWT): a
+# AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
 # JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
 # (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
 # when set) and Claims, signed with Secret's value.
@@ -3921,7 +3921,7 @@ AuthMethod = TypedDict('AuthMethod', {
     # a top-level domain or a registry's suffix such as ".co.uk", and may
     # be a company's shared domain such as ".googleapis.com", a broad
     # destination; models.ValidHostSuffix): the key a person
-    # pastes, or an oauth2 scheme's access token. A scheme with hosts
+    # pastes, or an oauth2 method's access token. A method with hosts
     # binds its secrets: a run behind the egress gateway holds a
     # placeholder for each, and the gateway puts the value in only on the
     # way to these hosts (authmethod.HostBinder). Empty: the secrets are
@@ -3943,7 +3943,7 @@ AuthMethod = TypedDict('AuthMethod', {
     # Hosts. The signing fields are never given to a run. api_key kind.
     'jwt': 'Optional[AuthMethodJWT]',
     # Transport says the provider's API is spoken over HTTP/2
-    # (AuthMethodTransportH2: gRPC), so a run given one of the scheme's
+    # (AuthMethodTransportH2: gRPC), so a run given one of the method's
     # bound secrets goes only to an engine whose egress gateway speaks it
     # (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
     # Hosts, as InBody does.
@@ -4010,7 +4010,7 @@ AuthMethod = TypedDict('AuthMethod', {
     'issuer': 'str',
     'authorization_response_iss_parameter_supported': 'bool',
     # Callback is the name of the redirect URI the app was registered with
-    # (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+    # (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
     # whose clients are registered once for many slugs share one (an MCP
     # server's dynamically registered client and the Client ID Metadata
     # Document name the "mcp" callback); the flow's provider then comes

@@ -1111,7 +1111,7 @@ type CredentialConnectRequest struct {
 // CredentialCompleteOAuthRequest is what the provider's redirect delivered:
 // the code and state, the PKCE verifier the client kept, and every other
 // query param the callback carried (QuickBooks' realmId, Shopify's shop),
-// which a scheme reads as {{callback.*}}.
+// which an auth method reads as {{callback.*}}.
 type CredentialCompleteOAuthRequest struct {
 	Provider     string            `json:"provider"`
 	Type         string            `json:"type"`
@@ -1750,12 +1750,12 @@ type CredentialRequirement struct {
 	// agent's credentials, which its sandboxes get); an app's or an MCP
 	// server's entry with a mode is refused (ValidateNoMode).
 	Mode SandboxCredentialMode `json:"mode,omitempty" yaml:"mode,omitempty"`
-	// The rest describe the platform api_key scheme a platform app's deploy
-	// catalogues for the slug: set on the scheme it creates, and filled into
+	// The rest describe the platform api_key provider a platform app's deploy
+	// catalogues for the slug: set on the provider it creates, and filled into
 	// an existing one only where that is still empty (an admin's edit
 	// stands). Any other deploy ignores them.
 	//
-	// DisplayName is the scheme's name ("Claude Code"); at most
+	// DisplayName is the provider's name ("Claude Code"); at most
 	// MaxCredentialDisplayName characters.
 	DisplayName string `json:"display_name,omitempty" yaml:"display_name,omitempty"`
 	// ConnectionScope is who a connection belongs to: team (empty) or user.
@@ -1763,7 +1763,7 @@ type CredentialRequirement struct {
 	// Instructions tell a person how to get the key (markdown, at most
 	// MaxAuthProviderInstructions characters).
 	Instructions string `json:"instructions,omitempty" yaml:"instructions,omitempty"`
-	// DocsURL is the scheme's documentation link.
+	// DocsURL is the provider's documentation link.
 	DocsURL string `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 	// ExpiresAfterDays is how long a saved key lasts: it counts as expired
 	// this many days after it is saved. 0 is never; at most
@@ -2642,7 +2642,7 @@ type AuthProviderDTO struct {
 	Description string   `json:"description,omitempty"`
 	DocsURL     string   `json:"docs_url,omitempty"`
 	HowItWorks  []string `json:"how_it_works,omitempty"`
-	// Instructions tell a person how to get what the scheme asks for:
+	// Instructions tell a person how to get what the provider asks for:
 	// markdown, links allowed, at most MaxAuthProviderInstructions chars.
 	Instructions    string          `json:"instructions,omitempty"`
 	Website         string          `json:"website,omitempty"`
@@ -2688,7 +2688,7 @@ type AuthMethodDTO struct {
 
 // AuthProviderCreateRequest registers how to connect to a team's own service.
 // ClientID and ClientSecret are its OAuth app: they are written to the
-// team's app row (a grant=credentials credential), not to the scheme.
+// team's app row (a grant=credentials credential), not to the provider.
 type AuthProviderCreateRequest struct {
 	Slug string `json:"slug"`
 	// Company is the company the slug belongs to (its companies row).
@@ -2699,7 +2699,7 @@ type AuthProviderCreateRequest struct {
 	Description string   `json:"description,omitempty"`
 	DocsURL     string   `json:"docs_url,omitempty"`
 	HowItWorks  []string `json:"how_it_works,omitempty"`
-	// Instructions tell a person how to get what the scheme asks for:
+	// Instructions tell a person how to get what the provider asks for:
 	// markdown, links allowed, at most MaxAuthProviderInstructions chars.
 	Instructions    string          `json:"instructions,omitempty"`
 	Website         string          `json:"website,omitempty"`
@@ -2708,7 +2708,7 @@ type AuthProviderCreateRequest struct {
 	// most MaxExpiresAfterDays).
 	ExpiresAfterDays int          `json:"expires_after_days,omitempty"`
 	AuthMethods      []AuthMethod `json:"auth_methods"`
-	// The OAuth app, required for a team scheme. A platform scheme's app
+	// The OAuth app, required for a team provider. A platform provider's app
 	// is managed separately (PUT /credentials/{provider}/app).
 	ClientID     string `json:"client_id,omitempty"`
 	ClientSecret string `json:"client_secret,omitempty"`
@@ -2729,7 +2729,7 @@ type AuthProviderUpdateRequest struct {
 	Description string   `json:"description,omitempty"`
 	DocsURL     string   `json:"docs_url,omitempty"`
 	HowItWorks  []string `json:"how_it_works,omitempty"`
-	// Instructions replaces the scheme's instructions (markdown, links
+	// Instructions replaces the provider's instructions (markdown, links
 	// allowed, at most MaxAuthProviderInstructions chars): nil keeps
 	// them, "" clears them.
 	Instructions    *string         `json:"instructions,omitempty"`
@@ -2743,18 +2743,18 @@ type AuthProviderUpdateRequest struct {
 	ClientSecret     string       `json:"client_secret,omitempty"`
 }
 
-// AuthProviderHooksDTO lists the registered Go hooks a scheme spec may name
-// in each slot (GET /auth-schemes/hooks).
+// AuthProviderHooksDTO lists the registered Go hooks an auth method may name
+// in each slot (GET /auth-providers/hooks).
 type AuthProviderHooksDTO struct {
 	TokenResponse []string `json:"token_response"`
 	Identity      []string `json:"identity"`
 	Vars          []string `json:"vars"`
 	// AuthServerProfiles are the authorization server profiles flows without
-	// a scheme row (outbound MCP) pick from discovered metadata.
+	// an auth provider row (outbound MCP) pick from discovered metadata.
 	AuthServerProfiles []string `json:"auth_server_profiles"`
 }
 
-// AuthProviderSeedResult is what POST /admin/auth-schemes/seed did: the
+// AuthProviderSeedResult is what POST /admin/auth-providers/seed did: the
 // built-in definitions written as platform rows, and the logos looked up
 // for rows that had none, with the reason for each still without one.
 type AuthProviderSeedResult struct {
@@ -3277,7 +3277,7 @@ type CompanyDTO struct {
 // CompanyTreeDTO is a company with everything the platform holds for it
 // (GET /admin/companies/{slug}/tree): its platform-scoped auth providers, and
 // every platform-scoped credential row (OAuth apps, keys and logins) for
-// one of those schemes, each with the keys of its linked secrets.
+// one of those providers, each with the keys of its linked secrets.
 type CompanyTreeDTO struct {
 	Company       CompanyDTO        `json:"company"`
 	AuthProviders []AuthProviderDTO `json:"auth_providers"`
@@ -3505,7 +3505,7 @@ type CredentialConfigDTO struct {
 	IconURL     string          `json:"icon_url,omitempty"`
 	HowItWorks  []string        `json:"how_it_works,omitempty"`
 	// Instructions tell a person how to get what this credential asks for
-	// (markdown, links allowed): the auth scheme's.
+	// (markdown, links allowed): the auth provider's.
 	Instructions string              `json:"instructions,omitempty"`
 	DocsURL      string              `json:"docs_url,omitempty"`
 	SecretFields []SecretFieldConfig `json:"secret_fields,omitempty"`
@@ -3590,7 +3590,7 @@ type SecretFieldConfig struct {
 	// Plain: the value is not a secret (shared.SecretField.Plain), a
 	// setting the form may show as typed.
 	Plain bool `json:"plain,omitempty"`
-	// Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+	// Pattern is the method field's pattern (shared.SecretField.Pattern).
 	Pattern string `json:"pattern,omitempty"`
 }
 
@@ -6773,7 +6773,7 @@ type SetupAction struct {
 	// ProviderWebsite is where the logo of a provider the platform does not
 	// list comes from; sent back when the keys are saved.
 	ProviderWebsite string `json:"provider_website,omitempty"`
-	// Instructions tell a person how to get what the provider's scheme
+	// Instructions tell a person how to get what the provider
 	// asks for (markdown, links allowed).
 	Instructions string `json:"instructions,omitempty"`
 	// Or is another way to meet the requirement: an add_secret pasting
@@ -10568,7 +10568,7 @@ const (
 
 // AuthMethodKind is how a provider authenticates: the kinds of an OpenAPI
 // Security Scheme Object (oauth2, apiKey, http), named the same so a
-// vendor's spec maps onto a scheme without translation.
+// vendor's spec maps onto a method without translation.
 type AuthMethodKind string
 
 const (
@@ -10587,7 +10587,7 @@ const (
 	legacyKindOAuth2AuthorizationCode AuthMethodKind = "oauth2_authorization_code"
 )
 
-// AuthMethodFlow is the OAuth 2.0 grant an oauth2 scheme uses.
+// AuthMethodFlow is the OAuth 2.0 grant an oauth2 method uses.
 type AuthMethodFlow string
 
 const (
@@ -10600,7 +10600,7 @@ const (
 	AuthMethodFlowClientCredentials AuthMethodFlow = "client_credentials"
 )
 
-// AuthMethodAPIKeyIn is where an api_key scheme's key travels.
+// AuthMethodAPIKeyIn is where an api_key method's key travels.
 type AuthMethodAPIKeyIn string
 
 const (
@@ -10616,7 +10616,7 @@ type AuthMethodTransport string
 // else.
 const AuthMethodTransportH2 AuthMethodTransport = "h2"
 
-// AuthMethodHTTPScheme is the Authorization scheme of an http scheme.
+// AuthMethodHTTPScheme is the Authorization scheme of an http method.
 type AuthMethodHTTPScheme string
 
 const (
@@ -10625,7 +10625,7 @@ const (
 )
 
 // SecretField is one value a person pastes to connect an api_key or http
-// scheme: its vault key and how the form asks for it. Several fields make
+// method: its vault key and how the form asks for it. Several fields make
 // a multi-secret provider (Kling's access and secret key).
 type SecretField struct {
 	Key         string `json:"key" yaml:"key"`
@@ -10652,8 +10652,8 @@ func (f SecretField) IsPlain() bool {
 	return f.Plain && !f.Sensitive
 }
 
-// AuthMethodSign is one key pair a scheme signs requests with
-// (AuthMethod.Sign), and how: which of the scheme's fields is the access
+// AuthMethodSign is one key pair a method signs requests with
+// (AuthMethod.Sign), and how: which of the method's fields is the access
 // key id (sent in the clear, in the request's Authorization) and which
 // the secret key, the hosts the pair signs toward, and the signature
 // itself as data. Preset names a vendor's parameter set (SignPresets); a
@@ -10674,7 +10674,7 @@ type AuthMethodSign struct {
 	Region  string `json:"region,omitempty" yaml:"region,omitempty"`
 	Service string `json:"service,omitempty" yaml:"service,omitempty"`
 	// Hosts are the hosts this pair signs toward, each exact; empty is
-	// the scheme's Hosts. One of the two is required.
+	// the method's Hosts. One of the two is required.
 	Hosts []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
 	// The parameters (SignParams says what each does). The four that may
 	// be empty on purpose are pointers: "" overrides a preset's value,
@@ -10701,7 +10701,7 @@ type AuthMethodJWTAlg string
 // AuthMethodJWTHS256 is HMAC-SHA256 keyed by the signing field's value.
 const AuthMethodJWTHS256 AuthMethodJWTAlg = "HS256"
 
-// AuthMethodJWT is the token a scheme's key is made as (AuthMethod.JWT): a
+// AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
 // JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
 // (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
 // when set) and Claims, signed with Secret's value.
@@ -10946,7 +10946,7 @@ type AuthMethod struct {
 	// a top-level domain or a registry's suffix such as ".co.uk", and may
 	// be a company's shared domain such as ".googleapis.com", a broad
 	// destination; models.ValidHostSuffix): the key a person
-	// pastes, or an oauth2 scheme's access token. A scheme with hosts
+	// pastes, or an oauth2 method's access token. A method with hosts
 	// binds its secrets: a run behind the egress gateway holds a
 	// placeholder for each, and the gateway puts the value in only on the
 	// way to these hosts (authmethod.HostBinder). Empty: the secrets are
@@ -10968,7 +10968,7 @@ type AuthMethod struct {
 	// Hosts. The signing fields are never given to a run. api_key kind.
 	JWT *AuthMethodJWT `json:"jwt,omitempty" yaml:"jwt,omitempty"`
 	// Transport says the provider's API is spoken over HTTP/2
-	// (AuthMethodTransportH2: gRPC), so a run given one of the scheme's
+	// (AuthMethodTransportH2: gRPC), so a run given one of the method's
 	// bound secrets goes only to an engine whose egress gateway speaks it
 	// (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
 	// Hosts, as InBody does.
@@ -11035,7 +11035,7 @@ type AuthMethod struct {
 	Issuer                                     string `json:"issuer,omitempty" yaml:"issuer,omitempty"`
 	AuthorizationResponseIssParameterSupported bool   `json:"authorization_response_iss_parameter_supported,omitempty" yaml:"authorization_response_iss_parameter_supported,omitempty"`
 	// Callback is the name of the redirect URI the app was registered with
-	// (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+	// (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
 	// whose clients are registered once for many slugs share one (an MCP
 	// server's dynamically registered client and the Client ID Metadata
 	// Document name the "mcp" callback); the flow's provider then comes
@@ -11124,7 +11124,7 @@ func (s *AuthMethod) WireScopes(scopes []string) []string {
 }
 
 // IsBotScope reports whether scope is one of the bot's (BotScopePrefix),
-// for a scheme whose bot has scopes of its own. The prefix is spelled out:
+// for a method whose bot has scopes of its own. The prefix is spelled out:
 // gotypegen copies this method into the generated types, not the constant.
 func (s *AuthMethod) IsBotScope(scope string) bool {
 	return s.Bot != nil && s.Bot.ScopeParam != "" && strings.HasPrefix(scope, "bot:")
@@ -11161,7 +11161,7 @@ func (s *AuthMethod) KeyCheckError() string {
 }
 
 // BotScopes are the scopes installing the bot asks for (Bot.Scopes). None
-// for a scheme without a bot of its own scopes.
+// for a method without a bot of its own scopes.
 func (s *AuthMethod) BotScopes() []string {
 	if s.Bot == nil || s.Bot.ScopeParam == "" {
 		return nil
@@ -11184,7 +11184,7 @@ func (s *AuthMethod) FlowOrDefault() AuthMethodFlow {
 	return s.Flow
 }
 
-// IsOAuth2 reports whether the spec is an OAuth 2.0 scheme (any flow).
+// IsOAuth2 reports whether the spec is an OAuth 2.0 method (any flow).
 func (s *AuthMethod) IsOAuth2() bool {
 	return s.Kind == AuthMethodOAuth2
 }

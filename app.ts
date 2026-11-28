@@ -62,11 +62,11 @@ export interface CredentialRequirement {
    */
   mode?: SandboxCredentialMode;
   /**
-   * The rest describe the platform api_key scheme a platform app's deploy
-   * catalogues for the slug: set on the scheme it creates, and filled into
+   * The rest describe the platform api_key provider a platform app's deploy
+   * catalogues for the slug: set on the provider it creates, and filled into
    * an existing one only where that is still empty (an admin's edit
    * stands). Any other deploy ignores them.
-   * DisplayName is the scheme's name ("Claude Code"); at most
+   * DisplayName is the provider's name ("Claude Code"); at most
    * MaxCredentialDisplayName characters.
    */
   display_name?: string;
@@ -80,7 +80,7 @@ export interface CredentialRequirement {
    */
   instructions?: string;
   /**
-   * DocsURL is the scheme's documentation link.
+   * DocsURL is the provider's documentation link.
    */
   docs_url?: string;
   /**
@@ -204,7 +204,7 @@ export interface OutputMeta {
 /**
  * AuthMethodKind is how a provider authenticates: the kinds of an OpenAPI
  * Security Scheme Object (oauth2, apiKey, http), named the same so a
- * vendor's spec maps onto a scheme without translation.
+ * vendor's spec maps onto a method without translation.
  */
 export type AuthMethodKind = "oauth2" | "api_key" | "http" | "oauth2_authorization_code";
 /**
@@ -228,7 +228,7 @@ export const AuthMethodHTTP: AuthMethodKind = "http";
  */
 export const AuthMethodOAuth2AuthorizationCode = AuthMethodOAuth2;
 /**
- * AuthMethodFlow is the OAuth 2.0 grant an oauth2 scheme uses.
+ * AuthMethodFlow is the OAuth 2.0 grant an oauth2 method uses.
  */
 export type AuthMethodFlow = "authorization_code" | "client_credentials";
 /**
@@ -243,7 +243,7 @@ export const AuthMethodFlowAuthorizationCode: AuthMethodFlow = "authorization_co
  */
 export const AuthMethodFlowClientCredentials: AuthMethodFlow = "client_credentials";
 /**
- * AuthMethodAPIKeyIn is where an api_key scheme's key travels.
+ * AuthMethodAPIKeyIn is where an api_key method's key travels.
  */
 export type AuthMethodAPIKeyIn = "header" | "query";
 export const AuthMethodAPIKeyInHeader: AuthMethodAPIKeyIn = "header";
@@ -259,14 +259,14 @@ export type AuthMethodTransport = "h2";
  */
 export const AuthMethodTransportH2: AuthMethodTransport = "h2";
 /**
- * AuthMethodHTTPScheme is the Authorization scheme of an http scheme.
+ * AuthMethodHTTPScheme is the Authorization scheme of an http method.
  */
 export type AuthMethodHTTPScheme = "bearer" | "basic";
 export const AuthMethodHTTPBearer: AuthMethodHTTPScheme = "bearer";
 export const AuthMethodHTTPBasic: AuthMethodHTTPScheme = "basic";
 /**
  * SecretField is one value a person pastes to connect an api_key or http
- * scheme: its vault key and how the form asks for it. Several fields make
+ * method: its vault key and how the form asks for it. Several fields make
  * a multi-secret provider (Kling's access and secret key).
  */
 export interface SecretField {
@@ -291,8 +291,8 @@ export interface SecretField {
   pattern?: string;
 }
 /**
- * AuthMethodSign is one key pair a scheme signs requests with
- * (AuthMethod.Sign), and how: which of the scheme's fields is the access
+ * AuthMethodSign is one key pair a method signs requests with
+ * (AuthMethod.Sign), and how: which of the method's fields is the access
  * key id (sent in the clear, in the request's Authorization) and which
  * the secret key, the hosts the pair signs toward, and the signature
  * itself as data. Preset names a vendor's parameter set (SignPresets); a
@@ -321,7 +321,7 @@ export interface AuthMethodSign {
   service?: string;
   /**
    * Hosts are the hosts this pair signs toward, each exact; empty is
-   * the scheme's Hosts. One of the two is required.
+   * the method's Hosts. One of the two is required.
    */
   hosts?: string[];
   /**
@@ -353,7 +353,7 @@ export type AuthMethodJWTAlg = "HS256";
  */
 export const AuthMethodJWTHS256: AuthMethodJWTAlg = "HS256";
 /**
- * AuthMethodJWT is the token a scheme's key is made as (AuthMethod.JWT): a
+ * AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
  * JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
  * (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
  * when set) and Claims, signed with Secret's value.
@@ -662,7 +662,7 @@ export interface AuthMethod {
    * a top-level domain or a registry's suffix such as ".co.uk", and may
    * be a company's shared domain such as ".googleapis.com", a broad
    * destination; models.ValidHostSuffix): the key a person
-   * pastes, or an oauth2 scheme's access token. A scheme with hosts
+   * pastes, or an oauth2 method's access token. A method with hosts
    * binds its secrets: a run behind the egress gateway holds a
    * placeholder for each, and the gateway puts the value in only on the
    * way to these hosts (authmethod.HostBinder). Empty: the secrets are
@@ -690,7 +690,7 @@ export interface AuthMethod {
   jwt?: AuthMethodJWT;
   /**
    * Transport says the provider's API is spoken over HTTP/2
-   * (AuthMethodTransportH2: gRPC), so a run given one of the scheme's
+   * (AuthMethodTransportH2: gRPC), so a run given one of the method's
    * bound secrets goes only to an engine whose egress gateway speaks it
    * (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
    * Hosts, as InBody does.
@@ -781,7 +781,7 @@ export interface AuthMethod {
   authorization_response_iss_parameter_supported?: boolean;
   /**
    * Callback is the name of the redirect URI the app was registered with
-   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
    * whose clients are registered once for many slugs share one (an MCP
    * server's dynamically registered client and the Client ID Metadata
    * Document name the "mcp" callback); the flow's provider then comes

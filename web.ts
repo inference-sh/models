@@ -1621,7 +1621,7 @@ export interface CredentialConnectRequest {
  * CredentialCompleteOAuthRequest is what the provider's redirect delivered:
  * the code and state, the PKCE verifier the client kept, and every other
  * query param the callback carried (QuickBooks' realmId, Shopify's shop),
- * which a scheme reads as {{callback.*}}.
+ * which an auth method reads as {{callback.*}}.
  */
 export interface CredentialCompleteOAuthRequest {
   provider: string;
@@ -2828,11 +2828,11 @@ export interface CredentialRequirement {
    */
   mode?: SandboxCredentialMode;
   /**
-   * The rest describe the platform api_key scheme a platform app's deploy
-   * catalogues for the slug: set on the scheme it creates, and filled into
+   * The rest describe the platform api_key provider a platform app's deploy
+   * catalogues for the slug: set on the provider it creates, and filled into
    * an existing one only where that is still empty (an admin's edit
    * stands). Any other deploy ignores them.
-   * DisplayName is the scheme's name ("Claude Code"); at most
+   * DisplayName is the provider's name ("Claude Code"); at most
    * MaxCredentialDisplayName characters.
    */
   display_name?: string;
@@ -2846,7 +2846,7 @@ export interface CredentialRequirement {
    */
   instructions?: string;
   /**
-   * DocsURL is the scheme's documentation link.
+   * DocsURL is the provider's documentation link.
    */
   docs_url?: string;
   /**
@@ -3471,7 +3471,7 @@ export interface AuthProviderDTO extends BaseModelDTO, PermissionModelDTO {
   docs_url?: string;
   how_it_works?: string[];
   /**
-   * Instructions tell a person how to get what the scheme asks for:
+   * Instructions tell a person how to get what the provider asks for:
    * markdown, links allowed, at most MaxAuthProviderInstructions chars.
    */
   instructions?: string;
@@ -3534,7 +3534,7 @@ export interface AuthMethodDTO extends AuthMethod {
 /**
  * AuthProviderCreateRequest registers how to connect to a team's own service.
  * ClientID and ClientSecret are its OAuth app: they are written to the
- * team's app row (a grant=credentials credential), not to the scheme.
+ * team's app row (a grant=credentials credential), not to the provider.
  */
 export interface AuthProviderCreateRequest {
   slug: string;
@@ -3549,7 +3549,7 @@ export interface AuthProviderCreateRequest {
   docs_url?: string;
   how_it_works?: string[];
   /**
-   * Instructions tell a person how to get what the scheme asks for:
+   * Instructions tell a person how to get what the provider asks for:
    * markdown, links allowed, at most MaxAuthProviderInstructions chars.
    */
   instructions?: string;
@@ -3562,7 +3562,7 @@ export interface AuthProviderCreateRequest {
   expires_after_days?: number /* int */;
   auth_methods: AuthMethod[];
   /**
-   * The OAuth app, required for a team scheme. A platform scheme's app
+   * The OAuth app, required for a team provider. A platform provider's app
    * is managed separately (PUT /credentials/{provider}/app).
    */
   client_id?: string;
@@ -3590,7 +3590,7 @@ export interface AuthProviderUpdateRequest {
   docs_url?: string;
   how_it_works?: string[];
   /**
-   * Instructions replaces the scheme's instructions (markdown, links
+   * Instructions replaces the provider's instructions (markdown, links
    * allowed, at most MaxAuthProviderInstructions chars): nil keeps
    * them, "" clears them.
    */
@@ -3607,8 +3607,8 @@ export interface AuthProviderUpdateRequest {
   client_secret?: string;
 }
 /**
- * AuthProviderHooksDTO lists the registered Go hooks a scheme spec may name
- * in each slot (GET /auth-schemes/hooks).
+ * AuthProviderHooksDTO lists the registered Go hooks an auth method may name
+ * in each slot (GET /auth-providers/hooks).
  */
 export interface AuthProviderHooksDTO {
   token_response: string[];
@@ -3616,12 +3616,12 @@ export interface AuthProviderHooksDTO {
   vars: string[];
   /**
    * AuthServerProfiles are the authorization server profiles flows without
-   * a scheme row (outbound MCP) pick from discovered metadata.
+   * an auth provider row (outbound MCP) pick from discovered metadata.
    */
   auth_server_profiles: string[];
 }
 /**
- * AuthProviderSeedResult is what POST /admin/auth-schemes/seed did: the
+ * AuthProviderSeedResult is what POST /admin/auth-providers/seed did: the
  * built-in definitions written as platform rows, and the logos looked up
  * for rows that had none, with the reason for each still without one.
  */
@@ -4709,7 +4709,7 @@ export interface CompanyUpsertRequest {
  * CompanyTreeDTO is a company with everything the platform holds for it
  * (GET /admin/companies/{slug}/tree): its platform-scoped auth providers, and
  * every platform-scoped credential row (OAuth apps, keys and logins) for
- * one of those schemes, each with the keys of its linked secrets.
+ * one of those providers, each with the keys of its linked secrets.
  */
 export interface CompanyTreeDTO {
   company: CompanyDTO;
@@ -5051,7 +5051,7 @@ export interface CredentialConfigDTO {
   how_it_works?: string[];
   /**
    * Instructions tell a person how to get what this credential asks for
-   * (markdown, links allowed): the auth scheme's.
+   * (markdown, links allowed): the auth provider's.
    */
   instructions?: string;
   docs_url?: string;
@@ -5168,7 +5168,7 @@ export interface SecretFieldConfig {
    */
   plain?: boolean;
   /**
-   * Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+   * Pattern is the method field's pattern (shared.SecretField.Pattern).
    */
   pattern?: string;
 }
@@ -9365,7 +9365,7 @@ export interface SetupAction {
    */
   provider_website?: string;
   /**
-   * Instructions tell a person how to get what the provider's scheme
+   * Instructions tell a person how to get what the provider
    * asks for (markdown, links allowed).
    */
   instructions?: string;
@@ -14641,7 +14641,7 @@ export const GPUTypeApple: GPUType = "apple";
 /**
  * AuthMethodKind is how a provider authenticates: the kinds of an OpenAPI
  * Security Scheme Object (oauth2, apiKey, http), named the same so a
- * vendor's spec maps onto a scheme without translation.
+ * vendor's spec maps onto a method without translation.
  */
 export type AuthMethodKind = "oauth2" | "api_key" | "http" | "oauth2_authorization_code";
 /**
@@ -14665,7 +14665,7 @@ export const AuthMethodHTTP: AuthMethodKind = "http";
  */
 export const AuthMethodOAuth2AuthorizationCode = AuthMethodOAuth2;
 /**
- * AuthMethodFlow is the OAuth 2.0 grant an oauth2 scheme uses.
+ * AuthMethodFlow is the OAuth 2.0 grant an oauth2 method uses.
  */
 export type AuthMethodFlow = "authorization_code" | "client_credentials";
 /**
@@ -14680,7 +14680,7 @@ export const AuthMethodFlowAuthorizationCode: AuthMethodFlow = "authorization_co
  */
 export const AuthMethodFlowClientCredentials: AuthMethodFlow = "client_credentials";
 /**
- * AuthMethodAPIKeyIn is where an api_key scheme's key travels.
+ * AuthMethodAPIKeyIn is where an api_key method's key travels.
  */
 export type AuthMethodAPIKeyIn = "header" | "query";
 export const AuthMethodAPIKeyInHeader: AuthMethodAPIKeyIn = "header";
@@ -14696,14 +14696,14 @@ export type AuthMethodTransport = "h2";
  */
 export const AuthMethodTransportH2: AuthMethodTransport = "h2";
 /**
- * AuthMethodHTTPScheme is the Authorization scheme of an http scheme.
+ * AuthMethodHTTPScheme is the Authorization scheme of an http method.
  */
 export type AuthMethodHTTPScheme = "bearer" | "basic";
 export const AuthMethodHTTPBearer: AuthMethodHTTPScheme = "bearer";
 export const AuthMethodHTTPBasic: AuthMethodHTTPScheme = "basic";
 /**
  * SecretField is one value a person pastes to connect an api_key or http
- * scheme: its vault key and how the form asks for it. Several fields make
+ * method: its vault key and how the form asks for it. Several fields make
  * a multi-secret provider (Kling's access and secret key).
  */
 export interface SecretField {
@@ -14728,8 +14728,8 @@ export interface SecretField {
   pattern?: string;
 }
 /**
- * AuthMethodSign is one key pair a scheme signs requests with
- * (AuthMethod.Sign), and how: which of the scheme's fields is the access
+ * AuthMethodSign is one key pair a method signs requests with
+ * (AuthMethod.Sign), and how: which of the method's fields is the access
  * key id (sent in the clear, in the request's Authorization) and which
  * the secret key, the hosts the pair signs toward, and the signature
  * itself as data. Preset names a vendor's parameter set (SignPresets); a
@@ -14758,7 +14758,7 @@ export interface AuthMethodSign {
   service?: string;
   /**
    * Hosts are the hosts this pair signs toward, each exact; empty is
-   * the scheme's Hosts. One of the two is required.
+   * the method's Hosts. One of the two is required.
    */
   hosts?: string[];
   /**
@@ -14790,7 +14790,7 @@ export type AuthMethodJWTAlg = "HS256";
  */
 export const AuthMethodJWTHS256: AuthMethodJWTAlg = "HS256";
 /**
- * AuthMethodJWT is the token a scheme's key is made as (AuthMethod.JWT): a
+ * AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
  * JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
  * (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
  * when set) and Claims, signed with Secret's value.
@@ -15099,7 +15099,7 @@ export interface AuthMethod {
    * a top-level domain or a registry's suffix such as ".co.uk", and may
    * be a company's shared domain such as ".googleapis.com", a broad
    * destination; models.ValidHostSuffix): the key a person
-   * pastes, or an oauth2 scheme's access token. A scheme with hosts
+   * pastes, or an oauth2 method's access token. A method with hosts
    * binds its secrets: a run behind the egress gateway holds a
    * placeholder for each, and the gateway puts the value in only on the
    * way to these hosts (authmethod.HostBinder). Empty: the secrets are
@@ -15127,7 +15127,7 @@ export interface AuthMethod {
   jwt?: AuthMethodJWT;
   /**
    * Transport says the provider's API is spoken over HTTP/2
-   * (AuthMethodTransportH2: gRPC), so a run given one of the scheme's
+   * (AuthMethodTransportH2: gRPC), so a run given one of the method's
    * bound secrets goes only to an engine whose egress gateway speaks it
    * (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
    * Hosts, as InBody does.
@@ -15218,7 +15218,7 @@ export interface AuthMethod {
   authorization_response_iss_parameter_supported?: boolean;
   /**
    * Callback is the name of the redirect URI the app was registered with
-   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
    * whose clients are registered once for many slugs share one (an MCP
    * server's dynamically registered client and the Client ID Metadata
    * Document name the "mcp" callback); the flow's provider then comes
