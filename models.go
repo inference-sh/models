@@ -1106,6 +1106,15 @@ type CredentialConnectRequest struct {
 	// Omitted: its auth provider's. A reconnect keeps the login's hosts:
 	// PUT /credentials/{provider}/hosts changes them.
 	Hosts *CredentialHosts `json:"hosts,omitempty"`
+	// VaultID is a vault the login this connect makes joins, as that
+	// vault's login for the provider: a login of the provider the vault
+	// held leaves it (and stays in the workspace). The caller must be able
+	// to change the vault's members (POST /vaults/{id}/credentials),
+	// checked before the provider is reached and again as an OAuth connect
+	// completes. The login is still the workspace's and joins the default
+	// vault as any login does; it becomes the provider's default only when
+	// the workspace has none. Empty: no vault beyond the default.
+	VaultID string `json:"vault_id,omitempty"`
 }
 
 // CredentialCompleteOAuthRequest is what the provider's redirect delivered:
@@ -1128,10 +1137,13 @@ type CredentialConnectResponse struct {
 	// started this connect on to AuthURL. A client that does not finish the
 	// flow in its own browser tab (a CLI, an agent) shows this one: the
 	// app's callback completes only a flow its browser started.
-	ConnectURL   string `json:"connect_url,omitempty"`
-	State        string `json:"state,omitempty"`
-	CodeVerifier string `json:"code_verifier,omitempty"`
-	Instructions string `json:"instructions,omitempty"`
+	ConnectURL string `json:"connect_url,omitempty"`
+	// Scopes are the scopes AuthURL asks the person to consent to, for the
+	// client to show before sending them there.
+	Scopes       []string `json:"scopes,omitempty"`
+	State        string   `json:"state,omitempty"`
+	CodeVerifier string   `json:"code_verifier,omitempty"`
+	Instructions string   `json:"instructions,omitempty"`
 	// Tokens the provider minted on connect (client-credentials grants):
 	// the credential service stores them as the login's secrets. Never
 	// sent to clients.
@@ -3412,6 +3424,9 @@ type CredentialDTO struct {
 	AccountIdentifier string      `json:"account_identifier,omitempty"`
 	AccountName       string      `json:"account_name,omitempty"`
 	Scopes            StringSlice `json:"scopes"`
+	// ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+	// not say which it granted (Credential.ScopesUnconfirmed).
+	ScopesUnconfirmed bool `json:"scopes_unconfirmed,omitempty"`
 	// AllowedScopes, on an OAuth app row (grant credentials), is every
 	// scope a login through it may request; absent when any scope may be
 	// (a team's own client by default). Never set on a login.
@@ -3530,6 +3545,11 @@ type CredentialConfigDTO struct {
 	// platform team, whose usual app serves every workspace. The form then
 	// asks which is meant (CredentialAppRequest.Scope). Empty: the team's.
 	OwnAppScope CredentialScope `json:"own_app_scope,omitempty"`
+	// PersonalApp: a member can hold an app of their own for this provider
+	// (CredentialAppRequest.Scope "user"), which only the logins they
+	// connect through it use. False where the provider's apps deliver
+	// events to the workspace.
+	PersonalApp bool `json:"personal_app,omitempty"`
 	// AppNoun is what that app is called ("GitHub App") when it is not an
 	// OAuth sign-in app: its logins connect something other than a person
 	// signing in (an installation). Empty: an OAuth app logins sign in
@@ -4420,6 +4440,13 @@ const (
 	// ErrorCodeInOtherWorkspace: the resource lives in another workspace
 	// the caller belongs to and could open there (InOtherWorkspaceMeta).
 	ErrorCodeInOtherWorkspace ErrorCode = "in_other_workspace"
+	// ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+	// team they are not in, without the platform power that would have let
+	// them (it timed out, or was dropped to open user content). Anyone else
+	// gets the not found. The client offers to view as the team
+	// (StaffViewAvailableMeta): a recorded reason and the impersonation
+	// grant, then the request again.
+	ErrorCodeStaffViewAvailable ErrorCode = "staff_view_available"
 	// ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
 	// visibility asked for (models.VisibilityDeclarer): a task, a flow run
 	// or an engine is private or team, never org, public or unlisted.
@@ -4596,6 +4623,12 @@ type TeamRoleRequiredMeta struct {
 // InOtherWorkspaceMeta is the meta of an in_other_workspace error: the
 // workspace to switch to.
 type InOtherWorkspaceMeta struct {
+	TeamID string `json:"team_id"`
+}
+
+// StaffViewAvailableMeta is the meta of a staff_view_available error: the
+// team that owns the row, to view as.
+type StaffViewAvailableMeta struct {
 	TeamID string `json:"team_id"`
 }
 
@@ -7575,6 +7608,7 @@ type SDKTypes struct {
 	_scopeRefusedMeta      ScopeRefusedMeta
 	_paymentMethodReqdMeta PaymentMethodRequiredMeta
 	_inOtherWorkspaceMeta  InOtherWorkspaceMeta
+	_staffViewAvailable    StaffViewAvailableMeta
 	_visibilityNotAllowed  VisibilityNotAllowedMeta
 	// Response envelope
 	_responseMessage ResponseMessage
@@ -7942,6 +7976,7 @@ type RemoteTypes struct {
 	_execSignal    WsRemoteExecSignal
 	_execOutput    WsRemoteExecOutput
 	_execExit      WsRemoteExecExit
+	_execAck       WsRemoteExecAck
 	_termOpen      WsRemoteTerminalOpen
 	_termInput     WsRemoteTerminalInput
 	_termResize    WsRemoteTerminalResize
@@ -9677,6 +9712,9 @@ const (
 	WSEventRemoteExecSignal WSEventType = "remote_exec_signal"
 	WSEventRemoteExecOutput WSEventType = "remote_exec_output"
 	WSEventRemoteExecExit   WSEventType = "remote_exec_exit"
+	// Remote -> server: the answer to a start frame that asked for one
+	// (WsRemoteExecStart.Ack), before any of the run's output.
+	WSEventRemoteExecAck WSEventType = "remote_exec_ack"
 	// Server -> remote: drive a PTY session.
 	WSEventRemoteTerminalOpen   WSEventType = "remote_terminal_open"
 	WSEventRemoteTerminalInput  WSEventType = "remote_terminal_input"
@@ -9768,6 +9806,20 @@ type WsRemoteExecStart struct {
 	// Nil when no Workspace rule applies; a daemon that predates the field
 	// ignores it.
 	FileRules *ExecFileRules `json:"file_rules,omitempty"`
+	// Ack asks the daemon to answer the frame (WsRemoteExecAck) when it
+	// takes the run or turns it away as busy; the run is running only once
+	// it has. Set only for a daemon that answers (Remote.AcksExecStart); one
+	// that predates the field ignores it.
+	Ack bool `json:"ack,omitempty"`
+}
+
+// WsRemoteExecAck answers a WsRemoteExecStart that asked (Ack): the daemon
+// took the run, which now runs, or, Busy, took nothing because it is
+// draining for an update, so the run waits for its slot again. A run the
+// daemon refuses for good (execution disabled) ends with WsRemoteExecExit.
+type WsRemoteExecAck struct {
+	ExecRunID string `json:"exec_run_id"`
+	Busy      bool   `json:"busy,omitempty"`
 }
 
 // ExecFileRules is the file access a run is confined to: everything is
@@ -11858,6 +11910,9 @@ func (s ExecRunStatus) ExecRunTerminal() bool {
 }
 
 const (
+	// ExecRunStatusQueued: created and waiting for one of its remote's
+	// running slots (execrun.MaxRunning).
+	ExecRunStatusQueued  ExecRunStatus = "queued"
 	ExecRunStatusPending ExecRunStatus = "pending"
 	ExecRunStatusRunning ExecRunStatus = "running"
 	ExecRunStatusExited  ExecRunStatus = "exited"

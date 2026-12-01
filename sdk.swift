@@ -2707,6 +2707,15 @@ public struct CredentialConnectRequest: Codable, Sendable {
     /// Omitted: its auth provider's. A reconnect keeps the login's hosts:
     /// PUT /credentials/{provider}/hosts changes them.
     @Indirect public var hosts: CredentialHosts?
+    /// VaultID is a vault the login this connect makes joins, as that
+    /// vault's login for the provider: a login of the provider the vault
+    /// held leaves it (and stays in the workspace). The caller must be able
+    /// to change the vault's members (POST /vaults/{id}/credentials),
+    /// checked before the provider is reached and again as an OAuth connect
+    /// completes. The login is still the workspace's and joins the default
+    /// vault as any login does; it becomes the provider's default only when
+    /// the workspace has none. Empty: no vault beyond the default.
+    public var vaultId: String?
 
     public init(
         provider: String = "",
@@ -2717,7 +2726,8 @@ public struct CredentialConnectRequest: Codable, Sendable {
         connectionScope: CredentialScope? = nil,
         anotherAccount: Bool? = nil,
         appCredentialId: String? = nil,
-        hosts: CredentialHosts? = nil
+        hosts: CredentialHosts? = nil,
+        vaultId: String? = nil
     ) {
         self.provider = provider
         self.type = type
@@ -2728,6 +2738,7 @@ public struct CredentialConnectRequest: Codable, Sendable {
         self.anotherAccount = anotherAccount
         self.appCredentialId = appCredentialId
         self.hosts = hosts
+        self.vaultId = vaultId
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2740,6 +2751,7 @@ public struct CredentialConnectRequest: Codable, Sendable {
         case anotherAccount = "another_account"
         case appCredentialId = "app_credential_id"
         case hosts = "hosts"
+        case vaultId = "vault_id"
     }
 }
 
@@ -2789,6 +2801,9 @@ public struct CredentialConnectResponse: Codable, Sendable {
     /// flow in its own browser tab (a CLI, an agent) shows this one: the
     /// app's callback completes only a flow its browser started.
     public var connectUrl: String?
+    /// Scopes are the scopes AuthURL asks the person to consent to, for the
+    /// client to show before sending them there.
+    public var scopes: [String]?
     public var state: String?
     public var codeVerifier: String?
     public var instructions: String?
@@ -2800,6 +2815,7 @@ public struct CredentialConnectResponse: Codable, Sendable {
         credential: CredentialDTO? = nil,
         authUrl: String? = nil,
         connectUrl: String? = nil,
+        scopes: [String]? = nil,
         state: String? = nil,
         codeVerifier: String? = nil,
         instructions: String? = nil,
@@ -2810,6 +2826,7 @@ public struct CredentialConnectResponse: Codable, Sendable {
         self.credential = credential
         self.authUrl = authUrl
         self.connectUrl = connectUrl
+        self.scopes = scopes
         self.state = state
         self.codeVerifier = codeVerifier
         self.instructions = instructions
@@ -2822,6 +2839,7 @@ public struct CredentialConnectResponse: Codable, Sendable {
         case credential = "credential"
         case authUrl = "auth_url"
         case connectUrl = "connect_url"
+        case scopes = "scopes"
         case state = "state"
         case codeVerifier = "code_verifier"
         case instructions = "instructions"
@@ -6585,6 +6603,9 @@ public struct CredentialDTO: Codable, Sendable {
     public var accountIdentifier: String?
     public var accountName: String?
     public var scopes: StringSlice?
+    /// ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+    /// not say which it granted (Credential.ScopesUnconfirmed).
+    public var scopesUnconfirmed: Bool?
     /// AllowedScopes, on an OAuth app row (grant credentials), is every
     /// scope a login through it may request; absent when any scope may be
     /// (a team's own client by default). Never set on a login.
@@ -6627,6 +6648,7 @@ public struct CredentialDTO: Codable, Sendable {
         accountIdentifier: String? = nil,
         accountName: String? = nil,
         scopes: StringSlice? = nil,
+        scopesUnconfirmed: Bool? = nil,
         allowedScopes: StringSlice? = nil,
         expiresAt: String? = nil,
         vaultId: String? = nil,
@@ -6658,6 +6680,7 @@ public struct CredentialDTO: Codable, Sendable {
         self.accountIdentifier = accountIdentifier
         self.accountName = accountName
         self.scopes = scopes
+        self.scopesUnconfirmed = scopesUnconfirmed
         self.allowedScopes = allowedScopes
         self.expiresAt = expiresAt
         self.vaultId = vaultId
@@ -6691,6 +6714,7 @@ public struct CredentialDTO: Codable, Sendable {
         case accountIdentifier = "account_identifier"
         case accountName = "account_name"
         case scopes = "scopes"
+        case scopesUnconfirmed = "scopes_unconfirmed"
         case allowedScopes = "allowed_scopes"
         case expiresAt = "expires_at"
         case vaultId = "vault_id"
@@ -6768,6 +6792,9 @@ public struct OAuthAppDTO: Codable, Sendable {
     public var accountIdentifier: String?
     public var accountName: String?
     public var scopes: StringSlice?
+    /// ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+    /// not say which it granted (Credential.ScopesUnconfirmed).
+    public var scopesUnconfirmed: Bool?
     /// AllowedScopes, on an OAuth app row (grant credentials), is every
     /// scope a login through it may request; absent when any scope may be
     /// (a team's own client by default). Never set on a login.
@@ -6819,6 +6846,7 @@ public struct OAuthAppDTO: Codable, Sendable {
         accountIdentifier: String? = nil,
         accountName: String? = nil,
         scopes: StringSlice? = nil,
+        scopesUnconfirmed: Bool? = nil,
         allowedScopes: StringSlice? = nil,
         expiresAt: String? = nil,
         vaultId: String? = nil,
@@ -6853,6 +6881,7 @@ public struct OAuthAppDTO: Codable, Sendable {
         self.accountIdentifier = accountIdentifier
         self.accountName = accountName
         self.scopes = scopes
+        self.scopesUnconfirmed = scopesUnconfirmed
         self.allowedScopes = allowedScopes
         self.expiresAt = expiresAt
         self.vaultId = vaultId
@@ -6889,6 +6918,7 @@ public struct OAuthAppDTO: Codable, Sendable {
         case accountIdentifier = "account_identifier"
         case accountName = "account_name"
         case scopes = "scopes"
+        case scopesUnconfirmed = "scopes_unconfirmed"
         case allowedScopes = "allowed_scopes"
         case expiresAt = "expires_at"
         case vaultId = "vault_id"
@@ -7008,6 +7038,11 @@ public struct CredentialConfigDTO: Codable, Sendable {
     /// platform team, whose usual app serves every workspace. The form then
     /// asks which is meant (CredentialAppRequest.Scope). Empty: the team's.
     public var ownAppScope: CredentialScope?
+    /// PersonalApp: a member can hold an app of their own for this provider
+    /// (CredentialAppRequest.Scope "user"), which only the logins they
+    /// connect through it use. False where the provider's apps deliver
+    /// events to the workspace.
+    public var personalApp: Bool?
     /// AppNoun is what that app is called ("GitHub App") when it is not an
     /// OAuth sign-in app: its logins connect something other than a person
     /// signing in (an installation). Empty: an OAuth app logins sign in
@@ -7061,6 +7096,7 @@ public struct CredentialConfigDTO: Codable, Sendable {
         connectionScope: CredentialScope,
         app: CredentialDTO? = nil,
         ownAppScope: CredentialScope? = nil,
+        personalApp: Bool? = nil,
         appNoun: String? = nil,
         hookUrl: String? = nil,
         apps: [OAuthAppDTO]? = nil,
@@ -7089,6 +7125,7 @@ public struct CredentialConfigDTO: Codable, Sendable {
         self.connectionScope = connectionScope
         self.app = app
         self.ownAppScope = ownAppScope
+        self.personalApp = personalApp
         self.appNoun = appNoun
         self.hookUrl = hookUrl
         self.apps = apps
@@ -7119,6 +7156,7 @@ public struct CredentialConfigDTO: Codable, Sendable {
         case connectionScope = "connection_scope"
         case app = "app"
         case ownAppScope = "own_app_scope"
+        case personalApp = "personal_app"
         case appNoun = "app_noun"
         case hookUrl = "hook_url"
         case apps = "apps"
@@ -8807,6 +8845,13 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// ErrorCodeInOtherWorkspace: the resource lives in another workspace
     /// the caller belongs to and could open there (InOtherWorkspaceMeta).
     public static let inOtherWorkspace = ErrorCode(rawValue: "in_other_workspace")
+    /// ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+    /// team they are not in, without the platform power that would have let
+    /// them (it timed out, or was dropped to open user content). Anyone else
+    /// gets the not found. The client offers to view as the team
+    /// (StaffViewAvailableMeta): a recorded reason and the impersonation
+    /// grant, then the request again.
+    public static let staffViewAvailable = ErrorCode(rawValue: "staff_view_available")
     /// ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
     /// visibility asked for (models.VisibilityDeclarer): a task, a flow run
     /// or an engine is private or team, never org, public or unlisted.
@@ -9002,6 +9047,22 @@ public struct TeamRoleRequiredMeta: Codable, Sendable {
 /// InOtherWorkspaceMeta is the meta of an in_other_workspace error: the
 /// workspace to switch to.
 public struct InOtherWorkspaceMeta: Codable, Sendable {
+    public var teamId: String
+
+    public init(
+        teamId: String = ""
+    ) {
+        self.teamId = teamId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case teamId = "team_id"
+    }
+}
+
+/// StaffViewAvailableMeta is the meta of a staff_view_available error: the
+/// team that owns the row, to view as.
+public struct StaffViewAvailableMeta: Codable, Sendable {
     public var teamId: String
 
     public init(

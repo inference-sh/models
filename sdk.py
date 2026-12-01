@@ -722,6 +722,15 @@ class CredentialConnectRequest(TypedDict, total=False):
     # Omitted: its auth provider's. A reconnect keeps the login's hosts:
     # PUT /credentials/{provider}/hosts changes them.
     hosts: Optional[CredentialHosts]
+    # VaultID is a vault the login this connect makes joins, as that
+    # vault's login for the provider: a login of the provider the vault
+    # held leaves it (and stays in the workspace). The caller must be able
+    # to change the vault's members (POST /vaults/{id}/credentials),
+    # checked before the provider is reached and again as an OAuth connect
+    # completes. The login is still the workspace's and joins the default
+    # vault as any login does; it becomes the provider's default only when
+    # the workspace has none. Empty: no vault beyond the default.
+    vault_id: str
 
 # CredentialCompleteOAuthRequest is what the provider's redirect delivered:
 # the code and state, the PKCE verifier the client kept, and every other
@@ -743,6 +752,9 @@ class CredentialConnectResponse(TypedDict, total=False):
     # flow in its own browser tab (a CLI, an agent) shows this one: the
     # app's callback completes only a flow its browser started.
     connect_url: str
+    # Scopes are the scopes AuthURL asks the person to consent to, for the
+    # client to show before sending them there.
+    scopes: List[str]
     state: str
     code_verifier: str
     instructions: str
@@ -1689,6 +1701,11 @@ class CredentialConfigDTO(TypedDict, total=False):
     # platform team, whose usual app serves every workspace. The form then
     # asks which is meant (CredentialAppRequest.Scope). Empty: the team's.
     own_app_scope: CredentialScope
+    # PersonalApp: a member can hold an app of their own for this provider
+    # (CredentialAppRequest.Scope "user"), which only the logins they
+    # connect through it use. False where the provider's apps deliver
+    # events to the workspace.
+    personal_app: bool
     # AppNoun is what that app is called ("GitHub App") when it is not an
     # OAuth sign-in app: its logins connect something other than a person
     # signing in (an installation). Empty: an OAuth app logins sign in
@@ -2041,6 +2058,11 @@ class TeamRoleRequiredMeta(TypedDict, total=False):
 # InOtherWorkspaceMeta is the meta of an in_other_workspace error: the
 # workspace to switch to.
 class InOtherWorkspaceMeta(TypedDict, total=False):
+    team_id: str
+
+# StaffViewAvailableMeta is the meta of a staff_view_available error: the
+# team that owns the row, to view as.
+class StaffViewAvailableMeta(TypedDict, total=False):
     team_id: str
 
 # VisibilityNotAllowedMeta is the meta of a visibility_not_allowed error:
@@ -5300,6 +5322,9 @@ class CredentialDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     account_identifier: str
     account_name: str
     scopes: StringSlice
+    # ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+    # not say which it granted (Credential.ScopesUnconfirmed).
+    scopes_unconfirmed: bool
     # AllowedScopes, on an OAuth app row (grant credentials), is every
     # scope a login through it may request; absent when any scope may be
     # (a team's own client by default). Never set on a login.
@@ -6351,6 +6376,13 @@ class ErrorCode(str, Enum):
     # ErrorCodeInOtherWorkspace: the resource lives in another workspace
     # the caller belongs to and could open there (InOtherWorkspaceMeta).
     IN_OTHER_WORKSPACE = "in_other_workspace"
+    # ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+    # team they are not in, without the platform power that would have let
+    # them (it timed out, or was dropped to open user content). Anyone else
+    # gets the not found. The client offers to view as the team
+    # (StaffViewAvailableMeta): a recorded reason and the impersonation
+    # grant, then the request again.
+    STAFF_VIEW_AVAILABLE = "staff_view_available"
     # ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
     # visibility asked for (models.VisibilityDeclarer): a task, a flow run
     # or an engine is private or team, never org, public or unlisted.
