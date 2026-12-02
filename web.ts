@@ -434,6 +434,12 @@ export interface AgentVersionDTO extends BaseModelDTO, PermissionModelDTO {
    */
   api_scopes?: Scope[];
   /**
+   * Vault is the id of the agent's vault: a run of it by a member of the
+   * agent's team takes its logins and secrets from this vault alone (a
+   * provider it lacks is missing). Absent: none, the runner's own.
+   */
+  vault?: string;
+  /**
    * VisitorReads is the scope groups of the team's resources (knowledge,
    * files, artifacts, remotes) a visitor of an embed of this version can
    * have it read by id, beyond what it configures by name. Set when the
@@ -505,6 +511,13 @@ export interface AgentConfigInput {
    * does not hold.
    */
   api_scopes?: Scope[];
+  /**
+   * Vault names the agent's vault, by id or by name (stored as the id):
+   * a run of it by a member of the agent's team takes its logins and
+   * secrets from this vault alone, never the runner's own. A vault
+   * of the agent's team the writer can read. Empty: none.
+   */
+  vault?: string;
 }
 /**
  * CoreAppConfigInput is the API input shape for core app configuration.
@@ -10630,6 +10643,7 @@ export type EgressTrigger =
   | "renew"
   | "lookup"
   | "fetch"
+  | "not_swapped"
   | "placeholder"
   | "marker"
   | "no_auth";
@@ -10650,6 +10664,14 @@ export const EgressTriggerLookup: EgressTrigger = "lookup";
  * egress_decide engines.
  */
 export const EgressTriggerFetch: EgressTrigger = "fetch";
+/**
+ * EgressTriggerNotSwapped is no ask: the engine's gateway reports that
+ * a request to Host left with binding Name's placeholder (or the
+ * marker) not swapped for its value, or was refused, for a reason only
+ * the gateway knows (NotSwapped). The API writes its egress.not_swapped
+ * audit line and decides nothing from it.
+ */
+export const EgressTriggerNotSwapped: EgressTrigger = "not_swapped";
 /**
  * EgressTriggerPlaceholder: a request carrying binding Name's
  * placeholder.
@@ -10691,6 +10713,84 @@ export const EgressObservedNoCredential: EgressObserved = "no_credential";
  * request the gateway sent for binding Name.
  */
 export const EgressObservedHostRejected: EgressObserved = "host_rejected";
+/**
+ * EgressNotSwappedReason is why a request's credential placeholder (or the
+ * marker) was not swapped for its value: the reason of the API's
+ * egress.not_swapped audit line, one line per decision. The closed set is
+ * here; the API decides the reasons it answers with, the engine's gateway
+ * reports the ones only it sees (EngineReported).
+ */
+export type EgressNotSwappedReason =
+  | "pending"
+  | "declined"
+  | "revoked"
+  | "blocked"
+  | "unattended"
+  | "login_gone"
+  | "no_login"
+  | "not_granted"
+  | "host_not_bound"
+  | "no_binding"
+  | "unavailable";
+/**
+ * EgressNotSwappedPending: a person was asked and nobody answered
+ * before the request's hold ended, so it went without the value.
+ * Reported by the engine, whose hold it is; the API answers it itself
+ * only to an engine that holds by its own clock.
+ */
+export const EgressNotSwappedPending: EgressNotSwappedReason = "pending";
+/**
+ * EgressNotSwappedDeclined: the person asked, or the owner's approver,
+ * declined it.
+ */
+export const EgressNotSwappedDeclined: EgressNotSwappedReason = "declined";
+/**
+ * EgressNotSwappedRevoked: the owner revoked the scope's grant.
+ */
+export const EgressNotSwappedRevoked: EgressNotSwappedReason = "revoked";
+/**
+ * EgressNotSwappedBlocked: the owner's rules deny it (a SecretSend
+ * deny, a rule that changed), or it is a platform key toward a host it
+ * is never sent to, never asked about.
+ */
+export const EgressNotSwappedBlocked: EgressNotSwappedReason = "blocked";
+/**
+ * EgressNotSwappedUnattended: a person would be asked and nobody can
+ * be (an unattended run).
+ */
+export const EgressNotSwappedUnattended: EgressNotSwappedReason = "unattended";
+/**
+ * EgressNotSwappedLoginGone: the login that gave it is gone (deleted,
+ * disconnected, no longer the owner's, expired, short of its scopes).
+ */
+export const EgressNotSwappedLoginGone: EgressNotSwappedReason = "login_gone";
+/**
+ * EgressNotSwappedNoLogin: the owner has no login of the provider.
+ */
+export const EgressNotSwappedNoLogin: EgressNotSwappedReason = "no_login";
+/**
+ * EgressNotSwappedNotGranted: the scope neither has nor may be given
+ * the login (no grant, no declaration, no offer).
+ */
+export const EgressNotSwappedNotGranted: EgressNotSwappedReason = "not_granted";
+/**
+ * EgressNotSwappedHostNotBound: the value is not bound for this host
+ * (the login's or the secret's hosts, a port no send goes to; on the
+ * engine, another host's placeholder or one bound over TLS only on
+ * plain HTTP).
+ */
+export const EgressNotSwappedHostNotBound: EgressNotSwappedReason = "host_not_bound";
+/**
+ * EgressNotSwappedNoBinding: nothing binds the name at the host (on
+ * the engine, a placeholder or marker no binding of the sandbox owns).
+ */
+export const EgressNotSwappedNoBinding: EgressNotSwappedReason = "no_binding";
+/**
+ * EgressNotSwappedUnavailable: the value could not be had: the API
+ * could not be asked or kept answering retry until the hold ended
+ * (engine), or the value read was empty (API).
+ */
+export const EgressNotSwappedUnavailable: EgressNotSwappedReason = "unavailable";
 /**
  * EgressStatus is the answer to a fetch (EgressResolveResponse.Status).
  */
@@ -10753,6 +10853,12 @@ export interface EgressResolveRequest {
    * Name is the binding the request matched, if any.
    */
   name?: string;
+  /**
+   * NotSwapped is, for EgressTriggerNotSwapped, why the gateway left
+   * binding Name's placeholder unswapped at Host (an engine-reported
+   * reason).
+   */
+  not_swapped?: EgressNotSwappedReason;
 }
 /**
  * EgressResolveResponse is the values asked for as dispatch sends
@@ -13072,6 +13178,13 @@ export interface VaultDTO extends BaseModelDTO, PermissionModelDTO {
   name: string;
   description?: string;
   is_default: boolean;
+  /**
+   * Inherit is the highest ladder rung a run on this vault falls back to
+   * after the vault's own logins and secrets: "none" (its own only),
+   * "org" (then the org's), "platform" (then the org's, then the
+   * platform's paid keys).
+   */
+  inherit: string;
   /**
    * Members of this vault, counted on list and get so callers do not have
    * to fetch both collections to render a summary.
@@ -16428,6 +16541,13 @@ export interface EgressLoginAskMeta {
   host: string;
   connected: boolean;
   secret?: string;
+  /**
+   * Keys are the keys the send carries, as the run binds them: the
+   * secret's own name, or each key of a login sent as one
+   * (SecretRef.SendName). Empty on a send raised before logins went as
+   * one: its Secret's name.
+   */
+  keys?: string[];
   approver?: InterruptApprover;
   /**
    * ManyHosts: the secret was asked about for too many hosts at once;
