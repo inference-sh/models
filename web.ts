@@ -6141,6 +6141,7 @@ export type ErrorCode =
   | "purchase_required"
   | "payment_required"
   | "payment_method_required"
+  | "payment_declined"
   | "form_closed"
   | "already_submitted"
   | "notifications_disabled"
@@ -6359,6 +6360,12 @@ export const ErrorCodePaymentRequired: ErrorCode = "payment_required";
  * PaymentMethodRequiredMeta; clients send the user to BillingPage.
  */
 export const ErrorCodePaymentMethodRequired: ErrorCode = "payment_method_required";
+/**
+ * ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+ * charge of a saved card; the message is its reason. Not a 402: the
+ * caller is not asked to pay first.
+ */
+export const ErrorCodePaymentDeclined: ErrorCode = "payment_declined";
 /**
  * Form submissions (409): the form is not open, or its submit policy
  * already holds the caller's submission.
@@ -7321,6 +7328,13 @@ export interface InvoicePreviewDTO {
   open_receivable: number /* int64 */; // credit still unpaid on the payer's open invoices
   due: number /* int64 */; // owed - open_receivable: what a statement would be for
   currency: string;
+  /**
+   * InvoiceDetailsComplete is false when the payer has no company name and
+   * address: no invoice can be issued; what is due can be charged to the
+   * saved card instead (POST /admin/invoices/charge-due).
+   */
+  invoice_details_complete: boolean;
+  has_payment_method: boolean; // the payer has a saved card
 }
 /**
  * AdminInvoiceCreateRequest issues a statement or prepaid invoice (POST /admin/invoices).
@@ -7336,6 +7350,23 @@ export interface AdminInvoiceCreateRequest {
   memo?: string;
   charge_saved_card?: boolean; // charge the payer's saved card at once
   send_email?: boolean; // email the invoice with its pay link
+}
+/**
+ * AdminChargeDueRequest charges what a team's payer is due to its saved
+ * card, with no invoice (POST /admin/invoices/charge-due).
+ */
+export interface AdminChargeDueRequest {
+  team_id: string;
+}
+/**
+ * AdminChargeDueResponse is the charge AdminChargeDueRequest made, in cents.
+ */
+export interface AdminChargeDueResponse {
+  credit: number /* int64 */;
+  tax: number /* int64 */;
+  total: number /* int64 */;
+  payment_intent_id: string;
+  payment_record_id?: string;
 }
 /**
  * AdminInvoiceMarkPaidRequest records money received outside Stripe toward

@@ -4560,6 +4560,10 @@ const (
 	// one, or a free app run without a balance. Meta is
 	// PaymentMethodRequiredMeta; clients send the user to BillingPage.
 	ErrorCodePaymentMethodRequired ErrorCode = "payment_method_required"
+	// ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+	// charge of a saved card; the message is its reason. Not a 402: the
+	// caller is not asked to pay first.
+	ErrorCodePaymentDeclined ErrorCode = "payment_declined"
 	// Form submissions (409): the form is not open, or its submit policy
 	// already holds the caller's submission.
 	ErrorCodeFormClosed       ErrorCode = "form_closed"
