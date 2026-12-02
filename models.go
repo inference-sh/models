@@ -456,6 +456,10 @@ type AgentVersionDTO struct {
 	// sandbox_create makes get, cut to what the run can hand on. Absent:
 	// none.
 	APIScopes []Scope `json:"api_scopes,omitempty"`
+	// Vault is the id of the agent's vault: a run of it by a member of the
+	// agent's team takes its logins and secrets from this vault alone (a
+	// provider it lacks is missing). Absent: none, the runner's own.
+	Vault *string `json:"vault,omitempty"`
 	// VisitorReads is the scope groups of the team's resources (knowledge,
 	// files, artifacts, remotes) a visitor of an embed of this version can
 	// have it read by id, beyond what it configures by name. Set when the
@@ -514,6 +518,11 @@ type AgentConfigInput struct {
 	// reads, apps:execute, files:write and apps:write, none the writer
 	// does not hold.
 	APIScopes []Scope `json:"api_scopes,omitempty" yaml:"api_scopes,omitempty"`
+	// Vault names the agent's vault, by id or by name (stored as the id):
+	// a run of it by a member of the agent's team takes its logins and
+	// secrets from this vault alone, never the runner's own. A vault
+	// of the agent's team the writer can read. Empty: none.
+	Vault *string `json:"vault,omitempty" yaml:"vault,omitempty"`
 }
 
 // CoreAppConfigInput is the API input shape for core app configuration.
@@ -7845,6 +7854,7 @@ type EngineTypes struct {
 	_egressTrigger     EgressTrigger
 	_egressObserved    EgressObserved
 	_egressStatus      EgressStatus
+	_egressNotSwapped  EgressNotSwappedReason
 	_engineCapability  EngineCapability
 	// Engine registration + internal API
 	_engineRegReq  EngineRegisterRequest
@@ -8254,6 +8264,12 @@ const (
 	// its login, Observed saying what the gateway saw. Sent by
 	// egress_decide engines.
 	EgressTriggerFetch EgressTrigger = "fetch"
+	// EgressTriggerNotSwapped is no ask: the engine's gateway reports that
+	// a request to Host left with binding Name's placeholder (or the
+	// marker) not swapped for its value, or was refused, for a reason only
+	// the gateway knows (NotSwapped). The API writes its egress.not_swapped
+	// audit line and decides nothing from it.
+	EgressTriggerNotSwapped EgressTrigger = "not_swapped"
 	// EgressTriggerPlaceholder: a request carrying binding Name's
 	// placeholder.
 	EgressTriggerPlaceholder EgressTrigger = "placeholder"
@@ -8300,6 +8316,73 @@ const (
 	EgressObservedHostRejected EgressObserved = "host_rejected"
 )
 
+// EgressNotSwappedReason is why a request's credential placeholder (or the
+// marker) was not swapped for its value: the reason of the API's
+// egress.not_swapped audit line, one line per decision. The closed set is
+// here; the API decides the reasons it answers with, the engine's gateway
+// reports the ones only it sees (EngineReported).
+type EgressNotSwappedReason string
+
+// Valid reports whether r is one of the reasons above.
+func (r EgressNotSwappedReason) Valid() bool {
+	switch r {
+	case EgressNotSwappedPending, EgressNotSwappedDeclined, EgressNotSwappedRevoked, EgressNotSwappedBlocked, EgressNotSwappedUnattended, EgressNotSwappedLoginGone, EgressNotSwappedNoLogin, EgressNotSwappedNotGranted, EgressNotSwappedHostNotBound, EgressNotSwappedNoBinding, EgressNotSwappedUnavailable:
+		return true
+	}
+	return false
+}
+
+// EngineReported reports whether an engine may report r
+// (EgressTriggerNotSwapped): the reasons its gateway alone sees. The rest
+// are the API's own decisions, which it logs where it makes them.
+func (r EgressNotSwappedReason) EngineReported() bool {
+	switch r {
+	case EgressNotSwappedPending, EgressNotSwappedUnavailable, EgressNotSwappedHostNotBound, EgressNotSwappedNoBinding:
+		return true
+	}
+	return false
+}
+
+const (
+	// EgressNotSwappedPending: a person was asked and nobody answered
+	// before the request's hold ended, so it went without the value.
+	// Reported by the engine, whose hold it is; the API answers it itself
+	// only to an engine that holds by its own clock.
+	EgressNotSwappedPending EgressNotSwappedReason = "pending"
+	// EgressNotSwappedDeclined: the person asked, or the owner's approver,
+	// declined it.
+	EgressNotSwappedDeclined EgressNotSwappedReason = "declined"
+	// EgressNotSwappedRevoked: the owner revoked the scope's grant.
+	EgressNotSwappedRevoked EgressNotSwappedReason = "revoked"
+	// EgressNotSwappedBlocked: the owner's rules deny it (a SecretSend
+	// deny, a rule that changed), or it is a platform key toward a host it
+	// is never sent to, never asked about.
+	EgressNotSwappedBlocked EgressNotSwappedReason = "blocked"
+	// EgressNotSwappedUnattended: a person would be asked and nobody can
+	// be (an unattended run).
+	EgressNotSwappedUnattended EgressNotSwappedReason = "unattended"
+	// EgressNotSwappedLoginGone: the login that gave it is gone (deleted,
+	// disconnected, no longer the owner's, expired, short of its scopes).
+	EgressNotSwappedLoginGone EgressNotSwappedReason = "login_gone"
+	// EgressNotSwappedNoLogin: the owner has no login of the provider.
+	EgressNotSwappedNoLogin EgressNotSwappedReason = "no_login"
+	// EgressNotSwappedNotGranted: the scope neither has nor may be given
+	// the login (no grant, no declaration, no offer).
+	EgressNotSwappedNotGranted EgressNotSwappedReason = "not_granted"
+	// EgressNotSwappedHostNotBound: the value is not bound for this host
+	// (the login's or the secret's hosts, a port no send goes to; on the
+	// engine, another host's placeholder or one bound over TLS only on
+	// plain HTTP).
+	EgressNotSwappedHostNotBound EgressNotSwappedReason = "host_not_bound"
+	// EgressNotSwappedNoBinding: nothing binds the name at the host (on
+	// the engine, a placeholder or marker no binding of the sandbox owns).
+	EgressNotSwappedNoBinding EgressNotSwappedReason = "no_binding"
+	// EgressNotSwappedUnavailable: the value could not be had: the API
+	// could not be asked or kept answering retry until the hold ended
+	// (engine), or the value read was empty (API).
+	EgressNotSwappedUnavailable EgressNotSwappedReason = "unavailable"
+)
+
 // EgressStatus is the answer to a fetch (EgressResolveResponse.Status).
 type EgressStatus string
 
@@ -8341,6 +8424,10 @@ type EgressResolveRequest struct {
 	Observed EgressObserved `json:"observed,omitempty"`
 	// Name is the binding the request matched, if any.
 	Name string `json:"name,omitempty"`
+	// NotSwapped is, for EgressTriggerNotSwapped, why the gateway left
+	// binding Name's placeholder unswapped at Host (an engine-reported
+	// reason).
+	NotSwapped EgressNotSwappedReason `json:"not_swapped,omitempty"`
 }
 
 // EgressResolveResponse is the values asked for as dispatch sends
@@ -9423,6 +9510,11 @@ type VaultDTO struct {
 	Name               string `json:"name"`
 	Description        string `json:"description,omitempty"`
 	IsDefault          bool   `json:"is_default"`
+	// Inherit is the highest ladder rung a run on this vault falls back to
+	// after the vault's own logins and secrets: "none" (its own only),
+	// "org" (then the org's), "platform" (then the org's, then the
+	// platform's paid keys).
+	Inherit string `json:"inherit"`
 	// Members of this vault, counted on list and get so callers do not have
 	// to fetch both collections to render a summary.
 	CredentialCount int `json:"credential_count"`
