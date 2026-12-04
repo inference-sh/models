@@ -1458,6 +1458,12 @@ export interface AdminElevationStatus {
   admin_power: boolean;
   admin_power_until?: string /* RFC3339 */;
   admin_power_withheld?: string;
+  /**
+   * AdminActionUntil is when the admin action window ends, while the
+   * power is held and the window is open: until then admin writes and
+   * sensitive admin actions ask nothing more.
+   */
+  admin_action_until?: string /* RFC3339 */;
 }
 /**
  * AdminElevationDropResponse is DELETE /device/auth/elevate. Dropped is
@@ -7367,6 +7373,39 @@ export interface AdminChargeDueResponse {
   total: number /* int64 */;
   payment_intent_id: string;
   payment_record_id?: string;
+}
+/**
+ * PaymentDuePreview is what the payment-due run would do now, without
+ * sending (GET /admin/billing/payment-due). Enabled is the
+ * billing.payment_due.enabled setting.
+ */
+export interface PaymentDuePreview {
+  enabled: boolean;
+  payers: PaymentDueRow[];
+}
+/**
+ * PaymentDueRow is one prepaid payer below zero. Balance is in microcents,
+ * Due in cents (computeDue: what it owes, less its open invoices). Sent is
+ * how many emails of its current stretch below zero went out (0-4);
+ * NextStep the email the run sends next (1 the first, 2-4 the reminders,
+ * 0 none left) and NextAt when. SendNow: the run would send it now. Skip
+ * says why it would not: below_minimum, suspended, manual_hold, done
+ * (all four sent), not_yet. NegativeSince is when the run first saw the
+ * balance below zero, now for a payer it has not seen yet.
+ */
+export interface PaymentDueRow {
+  team_id: string;
+  billing_id: string;
+  status: string;
+  balance: number /* int64 */;
+  due: number /* int64 */;
+  has_card: boolean;
+  negative_since: string /* RFC3339 */;
+  sent: number /* int */;
+  next_step: number /* int */;
+  next_at?: string /* RFC3339 */;
+  send_now: boolean;
+  skip?: string;
 }
 /**
  * AdminInvoiceMarkPaidRequest records money received outside Stripe toward
@@ -15364,8 +15403,9 @@ export interface AuthMethod {
    */
   client_id_param?: string;
   /**
-   * ExtraAuthorizeParams are appended to the authorize URL verbatim
-   * (Google's access_type=offline). AddScopesParams override them when
+   * ExtraAuthorizeParams are appended to the authorize URL (Google's
+   * access_type=offline). Values are templates ({{application_id}} from
+   * the app's extra keys); one that renders blank is left out. AddScopesParams override them when
    * re-authorizing for more scopes (Google's include_granted_scopes).
    */
   extra_authorize_params?: { [key: string]: string};
@@ -15450,6 +15490,13 @@ export interface AuthMethod {
   revocation_endpoint?: string;
   client_auth?: AuthMethodClientAuth; // empty = basic
   token_request?: AuthMethodTokenRequest; // empty = form
+  /**
+   * TokenParams are fields added to a token request, by its grant_type,
+   * for a server that wants more than RFC 6749's (Basecamp's
+   * type=web_server on the code exchange, type=refresh on a refresh).
+   * Values are templates. Empty = none.
+   */
+  token_params?: { [key: string]: { [key: string]: string}};
   /**
    * Headers go on every request to the provider (User-Agent for Reddit,
    * Notion-Version); values are templates ({{client_id}} for Twitch's
@@ -17118,14 +17165,19 @@ export const StepUpAPIKeyCreate: StepUpAction = "api_key_create";
  */
 export const StepUpSecretReveal: StepUpAction = "secret_reveal";
 /**
- * StepUpAdminSession: open the staff browser session's ten-minute admin
- * action window, inside which admin writes pass.
+ * StepUpAdminSession: open the staff browser session's admin action
+ * window (admin.session.action_window, fifteen minutes), inside which
+ * admin writes pass. Any authenticator proof of the session opens it
+ * too, so it is asked only once the window has closed.
  */
 export const StepUpAdminSession: StepUpAction = "admin_session";
 /**
- * StepUpAdminSensitive: one sensitive admin action, every time, window
- * or not (impersonation, revealing a setting's secret, a device
- * identity, exporting voucher codes). Target: the request.
+ * StepUpAdminSensitive: a sensitive admin action (impersonation, a ban,
+ * revealing a setting's secret, a device identity, exporting voucher
+ * codes, a role change). Viewing as a team and a ban or unban are
+ * answered without asking by the admin action window while the session
+ * holds platform power from the same client (auth.staffWindowCovers);
+ * the rest ask every time. Target: the request.
  */
 export const StepUpAdminSensitive: StepUpAction = "admin_sensitive";
 /**
@@ -17644,6 +17696,7 @@ export type NotificationType =
   | "subscription_canceled"
   | "subscription_payment_failed"
   | "subscription_trial_ending"
+  | "payment_due"
   | "welcome"
   | "welcome_agents"
   | "welcome_apps"
@@ -17681,6 +17734,7 @@ export const NotificationTypeSubscriptionCredit: NotificationType = "subscriptio
 export const NotificationTypeSubscriptionCanceled: NotificationType = "subscription_canceled";
 export const NotificationTypeSubscriptionPaymentFailed: NotificationType = "subscription_payment_failed";
 export const NotificationTypeSubscriptionTrialEnding: NotificationType = "subscription_trial_ending";
+export const NotificationTypePaymentDue: NotificationType = "payment_due";
 /**
  * Account notifications
  */

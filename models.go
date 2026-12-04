@@ -974,6 +974,10 @@ type AdminElevationStatus struct {
 	AdminPower         bool       `json:"admin_power"`
 	AdminPowerUntil    *time.Time `json:"admin_power_until,omitempty"`
 	AdminPowerWithheld string     `json:"admin_power_withheld,omitempty"`
+	// AdminActionUntil is when the admin action window ends, while the
+	// power is held and the window is open: until then admin writes and
+	// sensitive admin actions ask nothing more.
+	AdminActionUntil *time.Time `json:"admin_action_until,omitempty"`
 }
 
 // AdminElevationDropResponse is DELETE /device/auth/elevate. Dropped is
@@ -11137,8 +11141,9 @@ type AuthMethod struct {
 	// authorize URL and the token body; default "client_id" (TikTok:
 	// "client_key").
 	ClientIDParam string `json:"client_id_param,omitempty" yaml:"client_id_param,omitempty"`
-	// ExtraAuthorizeParams are appended to the authorize URL verbatim
-	// (Google's access_type=offline). AddScopesParams override them when
+	// ExtraAuthorizeParams are appended to the authorize URL (Google's
+	// access_type=offline). Values are templates ({{application_id}} from
+	// the app's extra keys); one that renders blank is left out. AddScopesParams override them when
 	// re-authorizing for more scopes (Google's include_granted_scopes).
 	ExtraAuthorizeParams map[string]string `json:"extra_authorize_params,omitempty" yaml:"extra_authorize_params,omitempty"`
 	AddScopesParams      map[string]string `json:"add_scopes_params,omitempty" yaml:"add_scopes_params,omitempty"`
@@ -11200,6 +11205,11 @@ type AuthMethod struct {
 	RevocationEndpoint string                 `json:"revocation_endpoint,omitempty" yaml:"revocation_endpoint,omitempty"`
 	ClientAuth         AuthMethodClientAuth   `json:"client_auth,omitempty" yaml:"client_auth,omitempty"`     // empty = basic
 	TokenRequest       AuthMethodTokenRequest `json:"token_request,omitempty" yaml:"token_request,omitempty"` // empty = form
+	// TokenParams are fields added to a token request, by its grant_type,
+	// for a server that wants more than RFC 6749's (Basecamp's
+	// type=web_server on the code exchange, type=refresh on a refresh).
+	// Values are templates. Empty = none.
+	TokenParams map[string]map[string]string `json:"token_params,omitempty" yaml:"token_params,omitempty"`
 	// Headers go on every request to the provider (User-Agent for Reddit,
 	// Notion-Version); values are templates ({{client_id}} for Twitch's
 	// Client-Id).
@@ -12906,7 +12916,7 @@ func (a StepUpAction) Label() string {
 	case StepUpSecretReveal:
 		return "reveal a secret"
 	case StepUpAdminSession:
-		return "make admin changes for the next ten minutes"
+		return "make admin changes for the next fifteen minutes"
 	case StepUpAdminSensitive:
 		return "perform a sensitive admin action"
 	case StepUpTeamMemberChange:
@@ -12941,12 +12951,17 @@ const (
 	// StepUpSecretReveal: read a stored secret's value or a webhook signing
 	// secret, or generate a new signing secret (target: the request).
 	StepUpSecretReveal StepUpAction = "secret_reveal"
-	// StepUpAdminSession: open the staff browser session's ten-minute admin
-	// action window, inside which admin writes pass.
+	// StepUpAdminSession: open the staff browser session's admin action
+	// window (admin.session.action_window, fifteen minutes), inside which
+	// admin writes pass. Any authenticator proof of the session opens it
+	// too, so it is asked only once the window has closed.
 	StepUpAdminSession StepUpAction = "admin_session"
-	// StepUpAdminSensitive: one sensitive admin action, every time, window
-	// or not (impersonation, revealing a setting's secret, a device
-	// identity, exporting voucher codes). Target: the request.
+	// StepUpAdminSensitive: a sensitive admin action (impersonation, a ban,
+	// revealing a setting's secret, a device identity, exporting voucher
+	// codes, a role change). Viewing as a team and a ban or unban are
+	// answered without asking by the admin action window while the session
+	// holds platform power from the same client (auth.staffWindowCovers);
+	// the rest ask every time. Target: the request.
 	StepUpAdminSensitive StepUpAction = "admin_sensitive"
 	// StepUpTeamMemberChange: add someone to a team, invite them, or change
 	// a member's role (target: team|email or user|role).
@@ -13389,6 +13404,7 @@ const (
 	NotificationTypeSubscriptionCanceled      NotificationType = "subscription_canceled"
 	NotificationTypeSubscriptionPaymentFailed NotificationType = "subscription_payment_failed"
 	NotificationTypeSubscriptionTrialEnding   NotificationType = "subscription_trial_ending"
+	NotificationTypePaymentDue                NotificationType = "payment_due"
 	// Account notifications
 	NotificationTypeWelcome       NotificationType = "welcome"
 	NotificationTypeWelcomeAgents NotificationType = "welcome_agents"

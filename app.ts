@@ -717,8 +717,9 @@ export interface AuthMethod {
    */
   client_id_param?: string;
   /**
-   * ExtraAuthorizeParams are appended to the authorize URL verbatim
-   * (Google's access_type=offline). AddScopesParams override them when
+   * ExtraAuthorizeParams are appended to the authorize URL (Google's
+   * access_type=offline). Values are templates ({{application_id}} from
+   * the app's extra keys); one that renders blank is left out. AddScopesParams override them when
    * re-authorizing for more scopes (Google's include_granted_scopes).
    */
   extra_authorize_params?: { [key: string]: string};
@@ -803,6 +804,13 @@ export interface AuthMethod {
   revocation_endpoint?: string;
   client_auth?: AuthMethodClientAuth; // empty = basic
   token_request?: AuthMethodTokenRequest; // empty = form
+  /**
+   * TokenParams are fields added to a token request, by its grant_type,
+   * for a server that wants more than RFC 6749's (Basecamp's
+   * type=web_server on the code exchange, type=refresh on a refresh).
+   * Values are templates. Empty = none.
+   */
+  token_params?: { [key: string]: { [key: string]: string}};
   /**
    * Headers go on every request to the provider (User-Agent for Reddit,
    * Notion-Version); values are templates ({{client_id}} for Twitch's
