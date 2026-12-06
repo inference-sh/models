@@ -812,6 +812,15 @@ export interface AuthMethod {
    */
   token_params?: { [key: string]: { [key: string]: string}};
   /**
+   * ExchangeGrant is a grant the token a code buys is traded for at once,
+   * at the token endpoint, for a server whose sign-in hands out a token
+   * that lasts hours and no refresh token (Meta's fb_exchange_token: a
+   * 1-2 hour token for a 60-day one). Its fields are
+   * TokenParams[ExchangeGrant], which read the first answer as
+   * {{token.access_token}}. The login keeps the second token. Empty = none.
+   */
+  exchange_grant?: string;
+  /**
    * Headers go on every request to the provider (User-Agent for Reddit,
    * Notion-Version); values are templates ({{client_id}} for Twitch's
    * Client-Id).

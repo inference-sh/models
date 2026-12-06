@@ -129,6 +129,10 @@ type InternalToolsConfig struct {
 	Remote      *bool `json:"remote,omitempty" yaml:"remote,omitempty"`
 	Knowledge   *bool `json:"knowledge,omitempty" yaml:"knowledge,omitempty"`
 	Wait        *bool `json:"wait,omitempty" yaml:"wait,omitempty"`
+	// Jobs lets the agent start sub-agents as background jobs (the
+	// background argument of its agent tools) and gives it job_list and
+	// job_stop. Opt-in.
+	Jobs *bool `json:"jobs,omitempty" yaml:"jobs,omitempty"`
 	// Credentials offers credentials_search and credentials_ask: the agent
 	// reads which logins the person running it has, finds a provider, and
 	// asks them to connect one in the chat. Opt-in.
@@ -1100,6 +1104,13 @@ type CredentialConnectRequest struct {
 	Scopes   []string       `json:"scopes,omitempty"`
 	APIKey   string         `json:"api_key,omitempty"`
 	Metadata map[string]any `json:"metadata,omitempty"`
+	// Fields are the method's login fields (CredentialMethodDTO.Fields
+	// marked login), by key: the settings the provider verifies and keeps
+	// on the login's row (a GCP project's id, number and service account).
+	// Given again while the login is connected, they replace its settings
+	// after the same verification: a setting is changed by editing the
+	// login. Never saved as secrets.
+	Fields map[string]string `json:"fields,omitempty"`
 	// ConnectionScope is who the resulting credential belongs to:
 	// "user" (just me) or "team" (shared with the team — requires team
 	// admin). Empty = the provider's default. Distinct from Scopes, which
@@ -3075,6 +3086,18 @@ type ChatDTO struct {
 	// apps, else api, trigger, integration, openai_client, embed, hook,
 	// subagent or branch. GET /chats filters on it.
 	Origin ChatOrigin `json:"origin"`
+	// LastMessage is the start of the latest text a person or the agent
+	// wrote in the chat, for a chat list. Absent until the chat has one.
+	LastMessage *ChatLastMessageDTO `json:"last_message,omitempty"`
+}
+
+// ChatLastMessageDTO is a chat's latest message as a chat list shows it:
+// who wrote it (user or assistant), the start of its text on one line, and
+// when it was written.
+type ChatLastMessageDTO struct {
+	Role      ChatMessageRole `json:"role"`
+	Text      string          `json:"text"`
+	CreatedAt time.Time       `json:"created_at"`
 }
 
 // ChatMessageDTO for API responses
@@ -3458,6 +3481,11 @@ type CredentialDTO struct {
 	// on a config's app when it is the caller's workspace's own (which of
 	// its keys are set) and on the admin provider tree.
 	Secrets []CredentialSecretRef `json:"secrets,omitempty"`
+	// Fields are the login's own settings (SecretFieldConfig.Login) as its
+	// provider reads them off the row, by field key: what the form that
+	// edits them starts from. Filled on a config's logins the caller's
+	// workspace holds; never on a managed view, never a secret.
+	Fields map[string]string `json:"fields,omitempty"`
 }
 
 // CredentialHosts are where a credential's keys go: the host fields of its
@@ -3537,7 +3565,11 @@ type CredentialConfigDTO struct {
 	Instructions string              `json:"instructions,omitempty"`
 	DocsURL      string              `json:"docs_url,omitempty"`
 	SecretFields []SecretFieldConfig `json:"secret_fields,omitempty"`
-	AllowsBYOK   bool                `json:"allows_byok"`
+	// PlatformProvided: the platform supplies this provider (a connected
+	// api_key login or OAuth app of its own), so a team's own credential of
+	// it is BYOK and needs feature:byok. False for a provider the platform
+	// supplies nothing for, an MCP server's provider and custom.
+	PlatformProvided bool `json:"platform_provided"`
 	// ExpiresAfterDays is how long a saved key lasts, in days: a key counts
 	// as expired that long after it is saved (its credential's expires_at).
 	// 0 is never.
@@ -3623,6 +3655,11 @@ type SecretFieldConfig struct {
 	// Plain: the value is not a secret (shared.SecretField.Plain), a
 	// setting the form may show as typed.
 	Plain bool `json:"plain,omitempty"`
+	// Login: the value is a setting of the login itself (a GCP project's
+	// id): given with the connect (CredentialConnectRequest.Fields),
+	// verified by the provider and kept on the login's row, its one copy;
+	// never saved as a secret. A login field is plain.
+	Login bool `json:"login,omitempty"`
 	// Pattern is the method field's pattern (shared.SecretField.Pattern).
 	Pattern string `json:"pattern,omitempty"`
 }
@@ -11210,6 +11247,13 @@ type AuthMethod struct {
 	// type=web_server on the code exchange, type=refresh on a refresh).
 	// Values are templates. Empty = none.
 	TokenParams map[string]map[string]string `json:"token_params,omitempty" yaml:"token_params,omitempty"`
+	// ExchangeGrant is a grant the token a code buys is traded for at once,
+	// at the token endpoint, for a server whose sign-in hands out a token
+	// that lasts hours and no refresh token (Meta's fb_exchange_token: a
+	// 1-2 hour token for a 60-day one). Its fields are
+	// TokenParams[ExchangeGrant], which read the first answer as
+	// {{token.access_token}}. The login keeps the second token. Empty = none.
+	ExchangeGrant string `json:"exchange_grant,omitempty" yaml:"exchange_grant,omitempty"`
 	// Headers go on every request to the provider (User-Agent for Reddit,
 	// Notion-Version); values are templates ({{client_id}} for Twitch's
 	// Client-Id).
@@ -11753,6 +11797,10 @@ type ChatBackgroundEvent struct {
 	ExitCode *int             `json:"exit_code,omitempty"`
 	// ToolInvocationID is the tool call that started it.
 	ToolInvocationID string `json:"tool_invocation_id,omitempty"`
+	// AgentJobID is set when the work was a background job the agent
+	// started here (models.AgentJob), not work a harness left running;
+	// TaskID then carries the same id.
+	AgentJobID string `json:"agent_job_id,omitempty"`
 }
 
 // RunEndReason is why a run that completed ended the way it did, when its
@@ -13215,7 +13263,6 @@ type CredentialProvider string
 // Credential.Provider is a plain string; cast with string(...) when assigning.
 const (
 	CredentialProviderGoogle     CredentialProvider = "google"
-	CredentialProviderGoogleSA   CredentialProvider = "google-sa"
 	CredentialProviderSlack      CredentialProvider = "slack"
 	CredentialProviderNotion     CredentialProvider = "notion"
 	CredentialProviderGitHub     CredentialProvider = "github"
@@ -13822,6 +13869,15 @@ type Infra string
 
 func (v Infra) Value() (driver.Value, error) {
 	return string(v), nil
+}
+
+// OrDefault is i, or the default (cloud) when i is empty: what a task's
+// create runs on when the caller names no infra.
+func (i Infra) OrDefault() Infra {
+	if i == "" {
+		return InfraCloud
+	}
+	return i
 }
 
 // Valid reports whether i is a value a caller may set: one of the three,

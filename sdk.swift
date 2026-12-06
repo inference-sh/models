@@ -122,6 +122,10 @@ public struct InternalToolsConfig: Codable, Sendable {
     public var remote: Bool?
     public var knowledge: Bool?
     public var wait: Bool?
+    /// Jobs lets the agent start sub-agents as background jobs (the
+    /// background argument of its agent tools) and gives it job_list and
+    /// job_stop. Opt-in.
+    public var jobs: Bool?
     /// Credentials offers credentials_search and credentials_ask: the agent
     /// reads which logins the person running it has, finds a provider, and
     /// asks them to connect one in the chat. Opt-in.
@@ -147,6 +151,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         remote: Bool? = nil,
         knowledge: Bool? = nil,
         wait: Bool? = nil,
+        jobs: Bool? = nil,
         credentials: Bool? = nil,
         sandboxCredentials: [SandboxCredential]? = nil
     ) {
@@ -162,6 +167,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         self.remote = remote
         self.knowledge = knowledge
         self.wait = wait
+        self.jobs = jobs
         self.credentials = credentials
         self.sandboxCredentials = sandboxCredentials
     }
@@ -179,6 +185,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         case remote = "remote"
         case knowledge = "knowledge"
         case wait = "wait"
+        case jobs = "jobs"
         case credentials = "credentials"
         case sandboxCredentials = "sandbox_credentials"
     }
@@ -2710,6 +2717,13 @@ public struct CredentialConnectRequest: Codable, Sendable {
     public var scopes: [String]?
     public var apiKey: String?
     public var metadata: [String: JSONValue]?
+    /// Fields are the method's login fields (CredentialMethodDTO.Fields
+    /// marked login), by key: the settings the provider verifies and keeps
+    /// on the login's row (a GCP project's id, number and service account).
+    /// Given again while the login is connected, they replace its settings
+    /// after the same verification: a setting is changed by editing the
+    /// login. Never saved as secrets.
+    public var fields: [String: String]?
     /// ConnectionScope is who the resulting credential belongs to:
     /// "user" (just me) or "team" (shared with the team — requires team
     /// admin). Empty = the provider's default. Distinct from Scopes, which
@@ -2745,6 +2759,7 @@ public struct CredentialConnectRequest: Codable, Sendable {
         scopes: [String]? = nil,
         apiKey: String? = nil,
         metadata: [String: JSONValue]? = nil,
+        fields: [String: String]? = nil,
         connectionScope: CredentialScope? = nil,
         anotherAccount: Bool? = nil,
         appCredentialId: String? = nil,
@@ -2756,6 +2771,7 @@ public struct CredentialConnectRequest: Codable, Sendable {
         self.scopes = scopes
         self.apiKey = apiKey
         self.metadata = metadata
+        self.fields = fields
         self.connectionScope = connectionScope
         self.anotherAccount = anotherAccount
         self.appCredentialId = appCredentialId
@@ -2769,6 +2785,7 @@ public struct CredentialConnectRequest: Codable, Sendable {
         case scopes = "scopes"
         case apiKey = "api_key"
         case metadata = "metadata"
+        case fields = "fields"
         case connectionScope = "connection_scope"
         case anotherAccount = "another_account"
         case appCredentialId = "app_credential_id"
@@ -5963,6 +5980,9 @@ public struct ChatDTO: Codable, Sendable {
     /// apps, else api, trigger, integration, openai_client, embed, hook,
     /// subagent or branch. GET /chats filters on it.
     public var origin: ChatOrigin
+    /// LastMessage is the start of the latest text a person or the agent
+    /// wrote in the chat, for a chat list. Absent until the chat has one.
+    @Indirect public var lastMessage: ChatLastMessageDTO?
 
     public init(
         id: String = "",
@@ -5997,7 +6017,8 @@ public struct ChatDTO: Codable, Sendable {
         harnessSessionId: String? = nil,
         workDir: String? = nil,
         forkedFromMessageId: String? = nil,
-        origin: ChatOrigin
+        origin: ChatOrigin,
+        lastMessage: ChatLastMessageDTO? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -6032,6 +6053,7 @@ public struct ChatDTO: Codable, Sendable {
         self.workDir = workDir
         self.forkedFromMessageId = forkedFromMessageId
         self.origin = origin
+        self.lastMessage = lastMessage
     }
 
     enum CodingKeys: String, CodingKey {
@@ -6068,6 +6090,32 @@ public struct ChatDTO: Codable, Sendable {
         case workDir = "work_dir"
         case forkedFromMessageId = "forked_from_message_id"
         case origin = "origin"
+        case lastMessage = "last_message"
+    }
+}
+
+/// ChatLastMessageDTO is a chat's latest message as a chat list shows it:
+/// who wrote it (user or assistant), the start of its text on one line, and
+/// when it was written.
+public struct ChatLastMessageDTO: Codable, Sendable {
+    public var role: ChatMessageRole
+    public var text: String
+    public var createdAt: String
+
+    public init(
+        role: ChatMessageRole,
+        text: String = "",
+        createdAt: String = ""
+    ) {
+        self.role = role
+        self.text = text
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case role = "role"
+        case text = "text"
+        case createdAt = "created_at"
     }
 }
 
@@ -6646,6 +6694,11 @@ public struct CredentialDTO: Codable, Sendable {
     /// on a config's app when it is the caller's workspace's own (which of
     /// its keys are set) and on the admin provider tree.
     public var secrets: [CredentialSecretRef]?
+    /// Fields are the login's own settings (SecretFieldConfig.Login) as its
+    /// provider reads them off the row, by field key: what the form that
+    /// edits them starts from. Filled on a config's logins the caller's
+    /// workspace holds; never on a managed view, never a secret.
+    public var fields: [String: String]?
 
     public init(
         id: String = "",
@@ -6678,7 +6731,8 @@ public struct CredentialDTO: Codable, Sendable {
         isPrimary: Bool = false,
         errorMessage: String? = nil,
         hosts: CredentialHosts? = nil,
-        secrets: [CredentialSecretRef]? = nil
+        secrets: [CredentialSecretRef]? = nil,
+        fields: [String: String]? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -6711,6 +6765,7 @@ public struct CredentialDTO: Codable, Sendable {
         self.errorMessage = errorMessage
         self.hosts = hosts
         self.secrets = secrets
+        self.fields = fields
     }
 
     enum CodingKeys: String, CodingKey {
@@ -6745,6 +6800,7 @@ public struct CredentialDTO: Codable, Sendable {
         case errorMessage = "error_message"
         case hosts = "hosts"
         case secrets = "secrets"
+        case fields = "fields"
     }
 }
 
@@ -6835,6 +6891,11 @@ public struct OAuthAppDTO: Codable, Sendable {
     /// on a config's app when it is the caller's workspace's own (which of
     /// its keys are set) and on the admin provider tree.
     public var secrets: [CredentialSecretRef]?
+    /// Fields are the login's own settings (SecretFieldConfig.Login) as its
+    /// provider reads them off the row, by field key: what the form that
+    /// edits them starts from. Filled on a config's logins the caller's
+    /// workspace holds; never on a managed view, never a secret.
+    public var fields: [String: String]?
     /// HookURL is where the app delivers its events; empty when the
     /// provider's apps deliver none.
     public var hookUrl: String?
@@ -6877,6 +6938,7 @@ public struct OAuthAppDTO: Codable, Sendable {
         errorMessage: String? = nil,
         hosts: CredentialHosts? = nil,
         secrets: [CredentialSecretRef]? = nil,
+        fields: [String: String]? = nil,
         hookUrl: String? = nil,
         `default`: Bool = false,
         usual: Bool = false
@@ -6912,6 +6974,7 @@ public struct OAuthAppDTO: Codable, Sendable {
         self.errorMessage = errorMessage
         self.hosts = hosts
         self.secrets = secrets
+        self.fields = fields
         self.hookUrl = hookUrl
         self.`default` = `default`
         self.usual = usual
@@ -6949,6 +7012,7 @@ public struct OAuthAppDTO: Codable, Sendable {
         case errorMessage = "error_message"
         case hosts = "hosts"
         case secrets = "secrets"
+        case fields = "fields"
         case hookUrl = "hook_url"
         case `default` = "default"
         case usual = "usual"
@@ -7039,7 +7103,11 @@ public struct CredentialConfigDTO: Codable, Sendable {
     public var instructions: String?
     public var docsUrl: String?
     public var secretFields: [SecretFieldConfig]?
-    public var allowsByok: Bool
+    /// PlatformProvided: the platform supplies this provider (a connected
+    /// api_key login or OAuth app of its own), so a team's own credential of
+    /// it is BYOK and needs feature:byok. False for a provider the platform
+    /// supplies nothing for, an MCP server's provider and custom.
+    public var platformProvided: Bool
     /// ExpiresAfterDays is how long a saved key lasts, in days: a key counts
     /// as expired that long after it is saved (its credential's expires_at).
     /// 0 is never.
@@ -7111,7 +7179,7 @@ public struct CredentialConfigDTO: Codable, Sendable {
         instructions: String? = nil,
         docsUrl: String? = nil,
         secretFields: [SecretFieldConfig]? = nil,
-        allowsByok: Bool = false,
+        platformProvided: Bool = false,
         expiresAfterDays: Int? = nil,
         available: Bool = false,
         hasManaged: Bool = false,
@@ -7140,7 +7208,7 @@ public struct CredentialConfigDTO: Codable, Sendable {
         self.instructions = instructions
         self.docsUrl = docsUrl
         self.secretFields = secretFields
-        self.allowsByok = allowsByok
+        self.platformProvided = platformProvided
         self.expiresAfterDays = expiresAfterDays
         self.available = available
         self.hasManaged = hasManaged
@@ -7171,7 +7239,7 @@ public struct CredentialConfigDTO: Codable, Sendable {
         case instructions = "instructions"
         case docsUrl = "docs_url"
         case secretFields = "secret_fields"
-        case allowsByok = "allows_byok"
+        case platformProvided = "platform_provided"
         case expiresAfterDays = "expires_after_days"
         case available = "available"
         case hasManaged = "has_managed"
@@ -7228,6 +7296,11 @@ public struct SecretFieldConfig: Codable, Sendable {
     /// Plain: the value is not a secret (shared.SecretField.Plain), a
     /// setting the form may show as typed.
     public var plain: Bool?
+    /// Login: the value is a setting of the login itself (a GCP project's
+    /// id): given with the connect (CredentialConnectRequest.Fields),
+    /// verified by the provider and kept on the login's row, its one copy;
+    /// never saved as a secret. A login field is plain.
+    public var login: Bool?
     /// Pattern is the method field's pattern (shared.SecretField.Pattern).
     public var pattern: String?
 
@@ -7238,6 +7311,7 @@ public struct SecretFieldConfig: Codable, Sendable {
         sensitive: Bool = false,
         optional: Bool = false,
         plain: Bool? = nil,
+        login: Bool? = nil,
         pattern: String? = nil
     ) {
         self.key = key
@@ -7246,6 +7320,7 @@ public struct SecretFieldConfig: Codable, Sendable {
         self.sensitive = sensitive
         self.optional = optional
         self.plain = plain
+        self.login = login
         self.pattern = pattern
     }
 
@@ -7256,6 +7331,7 @@ public struct SecretFieldConfig: Codable, Sendable {
         case sensitive = "sensitive"
         case optional = "optional"
         case plain = "plain"
+        case login = "login"
         case pattern = "pattern"
     }
 }
@@ -19510,6 +19586,13 @@ public struct AuthMethod: Codable, Sendable {
     /// type=web_server on the code exchange, type=refresh on a refresh).
     /// Values are templates. Empty = none.
     public var tokenParams: [String: [String: String]]?
+    /// ExchangeGrant is a grant the token a code buys is traded for at once,
+    /// at the token endpoint, for a server whose sign-in hands out a token
+    /// that lasts hours and no refresh token (Meta's fb_exchange_token: a
+    /// 1-2 hour token for a 60-day one). Its fields are
+    /// TokenParams[ExchangeGrant], which read the first answer as
+    /// {{token.access_token}}. The login keeps the second token. Empty = none.
+    public var exchangeGrant: String?
     /// Headers go on every request to the provider (User-Agent for Reddit,
     /// Notion-Version); values are templates ({{client_id}} for Twitch's
     /// Client-Id).
@@ -19596,6 +19679,7 @@ public struct AuthMethod: Codable, Sendable {
         clientAuth: AuthMethodClientAuth? = nil,
         tokenRequest: AuthMethodTokenRequest? = nil,
         tokenParams: [String: [String: String]]? = nil,
+        exchangeGrant: String? = nil,
         headers: [String: String]? = nil,
         tokenResponseHook: String? = nil,
         refresh: AuthMethodRefresh? = nil,
@@ -19654,6 +19738,7 @@ public struct AuthMethod: Codable, Sendable {
         self.clientAuth = clientAuth
         self.tokenRequest = tokenRequest
         self.tokenParams = tokenParams
+        self.exchangeGrant = exchangeGrant
         self.headers = headers
         self.tokenResponseHook = tokenResponseHook
         self.refresh = refresh
@@ -19714,6 +19799,7 @@ public struct AuthMethod: Codable, Sendable {
         case clientAuth = "client_auth"
         case tokenRequest = "token_request"
         case tokenParams = "token_params"
+        case exchangeGrant = "exchange_grant"
         case headers = "headers"
         case tokenResponseHook = "token_response_hook"
         case refresh = "refresh"
@@ -20143,6 +20229,10 @@ public struct ChatBackgroundEvent: Codable, Sendable {
     public var exitCode: Int?
     /// ToolInvocationID is the tool call that started it.
     public var toolInvocationId: String?
+    /// AgentJobID is set when the work was a background job the agent
+    /// started here (models.AgentJob), not work a harness left running;
+    /// TaskID then carries the same id.
+    public var agentJobId: String?
 
     public init(
         taskId: String = "",
@@ -20150,7 +20240,8 @@ public struct ChatBackgroundEvent: Codable, Sendable {
         command: String? = nil,
         status: BackgroundStatus,
         exitCode: Int? = nil,
-        toolInvocationId: String? = nil
+        toolInvocationId: String? = nil,
+        agentJobId: String? = nil
     ) {
         self.taskId = taskId
         self.kind = kind
@@ -20158,6 +20249,7 @@ public struct ChatBackgroundEvent: Codable, Sendable {
         self.status = status
         self.exitCode = exitCode
         self.toolInvocationId = toolInvocationId
+        self.agentJobId = agentJobId
     }
 
     enum CodingKeys: String, CodingKey {
@@ -20167,6 +20259,7 @@ public struct ChatBackgroundEvent: Codable, Sendable {
         case status = "status"
         case exitCode = "exit_code"
         case toolInvocationId = "tool_invocation_id"
+        case agentJobId = "agent_job_id"
     }
 }
 
@@ -21990,7 +22083,6 @@ public struct CredentialProvider: RawRepresentable, Codable, Hashable, Sendable 
     public init(rawValue: String) { self.rawValue = rawValue }
 
     public static let google = CredentialProvider(rawValue: "google")
-    public static let googleSA = CredentialProvider(rawValue: "google-sa")
     public static let slack = CredentialProvider(rawValue: "slack")
     public static let notion = CredentialProvider(rawValue: "notion")
     public static let gitHub = CredentialProvider(rawValue: "github")
