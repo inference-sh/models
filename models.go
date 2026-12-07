@@ -4514,6 +4514,10 @@ const (
 	// the account.
 	ErrorCodeAccountDeactivated ErrorCode = "account_deactivated"
 	ErrorCodeAccountBanned      ErrorCode = "account_banned"
+	// ErrorCodeSSORequired (403): the account's organization enforces its
+	// SAML single sign-on, so a sign-in by any other method (magic link,
+	// OAuth) is refused. Sign in through the organization's SSO.
+	ErrorCodeSSORequired ErrorCode = "sso_required"
 	// ErrorCodePublishQuarantined (403): the account may not make the row
 	// public or unlisted yet: it is new (younger than 72 hours), its email
 	// is not verified, or it is flagged (abuse.CheckPublish). Meta is
@@ -4619,7 +4623,7 @@ const (
 	// already has an open request for it.
 	ErrorCodeAlreadyEntitled ErrorCode = "already_entitled"
 	ErrorCodeRequestOpen     ErrorCode = "request_open"
-	// ErrorCodeNothingToInvoice (409): a statement was asked for a payer
+	// ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
 	// that owes nothing beyond its open invoices (GET /admin/invoices/preview
 	// shows the due amount).
 	ErrorCodeNothingToInvoice ErrorCode = "nothing_to_invoice"
@@ -4639,9 +4643,13 @@ const (
 	// listed in the store and its listing serves no reviewed version now,
 	// so a caller who does not own it is not served it. One answer whatever
 	// took it down.
-	ErrorCodeListingNotLive    ErrorCode = "listing_not_live"
-	ErrorCodeAppMaintenance    ErrorCode = "app_maintenance"
-	ErrorCodeInvalidTransition ErrorCode = "invalid_transition"
+	ErrorCodeListingNotLive ErrorCode = "listing_not_live"
+	// VersionNotReviewed (403): the caller named a version (a pin) of an
+	// app, agent or skill listed in the store that store review did not
+	// pass, and does not own it. Pin a reviewed version or @live.
+	ErrorCodeVersionNotReviewed ErrorCode = "version_not_reviewed"
+	ErrorCodeAppMaintenance     ErrorCode = "app_maintenance"
+	ErrorCodeInvalidTransition  ErrorCode = "invalid_transition"
 	// Maintenance (503, Retry-After): the platform is draining for
 	// maintenance (platform.maintenance) and the route starts new work.
 	// The message is the operator's; meta is MaintenanceMeta.
@@ -7066,6 +7074,15 @@ type StartSandboxRequest struct {
 	UpgradeImage bool `json:"upgrade_image,omitempty"`
 }
 
+// StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+type StopSandboxRequest struct {
+	// Force stops the box now, killing the commands still running on it.
+	// Without it the sandbox takes no new commands and stops once those
+	// running end, or after a grace of 2 minutes with them still running
+	// (status_reason says which it waits for).
+	Force bool `json:"force,omitempty"`
+}
+
 // CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
 // defaults.
 type CreateSandboxRequest struct {
@@ -7525,6 +7542,7 @@ type SDKTypes struct {
 	_sandbox            SandboxDTO
 	_sandboxCreate      CreateSandboxRequest
 	_sandboxStart       StartSandboxRequest
+	_sandboxStop        StopSandboxRequest
 	_sandboxUpdate      UpdateSandboxRequest
 	_sandboxFile        SandboxFileEntry
 	_sandboxFileImport  SandboxFileImportRequest

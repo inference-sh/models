@@ -6212,6 +6212,7 @@ export type ErrorCode =
   | "code_confirmation_required"
   | "app_retired"
   | "listing_not_live"
+  | "version_not_reviewed"
   | "app_maintenance"
   | "invalid_transition"
   | "maintenance"
@@ -6452,7 +6453,7 @@ export const ErrorCodeAlreadyClaimed: ErrorCode = "already_claimed";
 export const ErrorCodeAlreadyEntitled: ErrorCode = "already_entitled";
 export const ErrorCodeRequestOpen: ErrorCode = "request_open";
 /**
- * ErrorCodeNothingToInvoice (409): a statement was asked for a payer
+ * ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
  * that owes nothing beyond its open invoices (GET /admin/invoices/preview
  * shows the due amount).
  */
@@ -6482,6 +6483,12 @@ export const ErrorCodeAppRetired: ErrorCode = "app_retired";
  * took it down.
  */
 export const ErrorCodeListingNotLive: ErrorCode = "listing_not_live";
+/**
+ * VersionNotReviewed (403): the caller named a version (a pin) of an
+ * app, agent or skill listed in the store that store review did not
+ * pass, and does not own it. Pin a reviewed version or @live.
+ */
+export const ErrorCodeVersionNotReviewed: ErrorCode = "version_not_reviewed";
 export const ErrorCodeAppMaintenance: ErrorCode = "app_maintenance";
 export const ErrorCodeInvalidTransition: ErrorCode = "invalid_transition";
 /**
@@ -7383,14 +7390,14 @@ export interface InvoiceDTO extends BaseModelDTO, PermissionModelDTO {
   overdue: boolean; // open and past due_date
 }
 /**
- * InvoicePreviewDTO is what a statement for a payer would be for
+ * InvoicePreviewDTO is what a usage invoice for a payer would be for
  * (GET /admin/invoices/preview). Amounts in cents.
  */
 export interface InvoicePreviewDTO {
   owed: number /* int64 */; // max(0, -(balance + open_holds))
   open_holds: number /* int64 */; // reserved by holds not yet settled or released
   open_receivable: number /* int64 */; // credit still unpaid on the payer's open invoices
-  due: number /* int64 */; // owed - open_receivable: what a statement would be for
+  due: number /* int64 */; // owed - open_receivable: what a usage invoice would be for
   currency: string;
   /**
    * InvoiceDetailsComplete is false when the payer has no company name and
@@ -7401,12 +7408,12 @@ export interface InvoicePreviewDTO {
   has_payment_method: boolean; // the payer has a saved card
 }
 /**
- * AdminInvoiceCreateRequest issues a statement or prepaid invoice (POST /admin/invoices).
+ * AdminInvoiceCreateRequest issues a usage or prepaid invoice (POST /admin/invoices).
  */
 export interface AdminInvoiceCreateRequest {
   team_id: string;
-  kind: InvoiceKind; // "statement" or "prepaid"
-  amount?: number /* int64 */; // Cents of credit; required for prepaid, ignored for statement
+  kind: InvoiceKind; // "usage" or "prepaid"
+  amount?: number /* int64 */; // Cents of credit; required for prepaid, ignored for usage invoice
   /**
    * DueDays is the days from issue to the due date (default 14).
    */
@@ -8533,7 +8540,7 @@ export interface PaymentRecordDTO extends BaseModelDTO, PermissionModelDTO {
   invoice?: InvoiceDTO;
   invoices?: InvoiceDTO[];
   /**
-   * PaidInvoiceID is the statement or prepaid invoice this payment pays, if any.
+   * PaidInvoiceID is the usage or prepaid invoice this payment pays, if any.
    */
   invoice_id?: string;
 }
@@ -15775,16 +15782,16 @@ export const InvoiceStatusVoided: InvoiceStatus = "voided";
 /**
  * InvoiceKind says how an invoice came to be and what it asks of the customer.
  */
-export type InvoiceKind = "receipt" | "statement" | "prepaid";
+export type InvoiceKind = "receipt" | "usage" | "prepaid";
 /**
  * InvoiceKindReceipt documents a payment already made (the payment precedes the invoice).
  */
 export const InvoiceKindReceipt: InvoiceKind = "receipt";
 /**
- * InvoiceKindStatement is a postpaid statement: a credit purchase sized to
+ * InvoiceKindUsage is a postpaid usage invoice: a credit purchase sized to
  * the payer's uninvoiced overdraft, paid after it is issued.
  */
-export const InvoiceKindStatement: InvoiceKind = "statement";
+export const InvoiceKindUsage: InvoiceKind = "usage";
 /**
  * InvoiceKindPrepaid is a credit purchase of an amount staff chose, paid after it is issued.
  */
