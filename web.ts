@@ -6172,6 +6172,7 @@ export type ErrorCode =
   | "last_owner"
   | "account_deactivated"
   | "account_banned"
+  | "sso_required"
   | "publish_quarantined"
   | "file_in_use"
   | "person_required"
@@ -6301,6 +6302,12 @@ export const ErrorCodeLastOwner: ErrorCode = "last_owner";
  */
 export const ErrorCodeAccountDeactivated: ErrorCode = "account_deactivated";
 export const ErrorCodeAccountBanned: ErrorCode = "account_banned";
+/**
+ * ErrorCodeSSORequired (403): the account's organization enforces its
+ * SAML single sign-on, so a sign-in by any other method (magic link,
+ * OAuth) is refused. Sign in through the organization's SSO.
+ */
+export const ErrorCodeSSORequired: ErrorCode = "sso_required";
 /**
  * ErrorCodePublishQuarantined (403): the account may not make the row
  * public or unlisted yet: it is new (younger than 72 hours), its email
@@ -9778,6 +9785,18 @@ export interface StartSandboxRequest {
    * and it starts on a new one.
    */
   upgrade_image?: boolean;
+}
+/**
+ * StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+ */
+export interface StopSandboxRequest {
+  /**
+   * Force stops the box now, killing the commands still running on it.
+   * Without it the sandbox takes no new commands and stops once those
+   * running end, or after a grace of 2 minutes with them still running
+   * (status_reason says which it waits for).
+   */
+  force?: boolean;
 }
 /**
  * CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
