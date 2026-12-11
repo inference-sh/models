@@ -2719,6 +2719,13 @@ export interface BountyProgramDTO extends BaseModelDTO, PermissionModelDTO {
    * once a card is on file.
    */
   requires_payment_method: boolean;
+  /**
+   * RequiresReview holds each claim for staff approval: the claim is
+   * recorded as pending and pays only once approved. Claims with "text"
+   * or "none" proof are always reviewed, whatever this says, because
+   * nothing about the proof can be checked.
+   */
+  requires_review: boolean;
   status: string;
   notice_text: string;
   notice_cooldown_hours: number /* int */;
@@ -2736,7 +2743,22 @@ export interface BountySubmissionDTO extends BaseModelDTO, PermissionModelDTO {
   proof_ref: string;
   agent?: string;
   source?: string;
+  /**
+   * Status is granted (paid), pending (held for staff review, not paid
+   * yet) or rejected (reviewed and refused, never paid).
+   */
+  status: BountyClaimStatus;
+  reviewed_by?: string;
+  reviewed_at?: string /* RFC3339 */;
+  review_note?: string;
 }
+/**
+ * BountyClaimStatus is where a claim stands (BountySubmissionDTO.Status).
+ */
+export type BountyClaimStatus = "granted" | "pending" | "rejected";
+export const BountyClaimGranted: BountyClaimStatus = "granted";
+export const BountyClaimPending: BountyClaimStatus = "pending";
+export const BountyClaimRejected: BountyClaimStatus = "rejected";
 /**
  * SubmitBountyRequest is used to claim a bounty reward. proof_id names the
  * proof the program's proof_type asks for: an app (id or namespace/name) for
@@ -2750,7 +2772,9 @@ export interface SubmitBountyRequest {
   source?: string;
 }
 /**
- * SubmitBountyResponse is returned when claiming a bounty.
+ * SubmitBountyResponse is returned when claiming a bounty. A claim held for
+ * review has submission.status pending and no granted_amount: it pays once
+ * staff approve it.
  */
 export interface SubmitBountyResponse {
   submission: BountySubmissionDTO;
