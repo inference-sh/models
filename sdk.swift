@@ -5523,6 +5523,11 @@ public struct BountyProgramDTO: Codable, Sendable {
     /// payment_method_required and no claim is recorded, so it can be retried
     /// once a card is on file.
     public var requiresPaymentMethod: Bool
+    /// RequiresReview holds each claim for staff approval: the claim is
+    /// recorded as pending and pays only once approved. Claims with "text"
+    /// or "none" proof are always reviewed, whatever this says, because
+    /// nothing about the proof can be checked.
+    public var requiresReview: Bool
     public var status: String
     public var noticeText: String
     public var noticeCooldownHours: Int
@@ -5551,6 +5556,7 @@ public struct BountyProgramDTO: Codable, Sendable {
         proofType: String = "",
         proofForm: String = "",
         requiresPaymentMethod: Bool = false,
+        requiresReview: Bool = false,
         status: String = "",
         noticeText: String = "",
         noticeCooldownHours: Int = 0,
@@ -5578,6 +5584,7 @@ public struct BountyProgramDTO: Codable, Sendable {
         self.proofType = proofType
         self.proofForm = proofForm
         self.requiresPaymentMethod = requiresPaymentMethod
+        self.requiresReview = requiresReview
         self.status = status
         self.noticeText = noticeText
         self.noticeCooldownHours = noticeCooldownHours
@@ -5607,6 +5614,7 @@ public struct BountyProgramDTO: Codable, Sendable {
         case proofType = "proof_type"
         case proofForm = "proof_form"
         case requiresPaymentMethod = "requires_payment_method"
+        case requiresReview = "requires_review"
         case status = "status"
         case noticeText = "notice_text"
         case noticeCooldownHours = "notice_cooldown_hours"
@@ -5634,6 +5642,12 @@ public struct BountySubmissionDTO: Codable, Sendable {
     public var proofRef: String
     public var agent: String?
     public var source: String?
+    /// Status is granted (paid), pending (held for staff review, not paid
+    /// yet) or rejected (reviewed and refused, never paid).
+    public var status: BountyClaimStatus
+    public var reviewedBy: String?
+    public var reviewedAt: String?
+    public var reviewNote: String?
 
     public init(
         id: String = "",
@@ -5651,7 +5665,11 @@ public struct BountySubmissionDTO: Codable, Sendable {
         proofId: String = "",
         proofRef: String = "",
         agent: String? = nil,
-        source: String? = nil
+        source: String? = nil,
+        status: BountyClaimStatus,
+        reviewedBy: String? = nil,
+        reviewedAt: String? = nil,
+        reviewNote: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -5669,6 +5687,10 @@ public struct BountySubmissionDTO: Codable, Sendable {
         self.proofRef = proofRef
         self.agent = agent
         self.source = source
+        self.status = status
+        self.reviewedBy = reviewedBy
+        self.reviewedAt = reviewedAt
+        self.reviewNote = reviewNote
     }
 
     enum CodingKeys: String, CodingKey {
@@ -5688,7 +5710,21 @@ public struct BountySubmissionDTO: Codable, Sendable {
         case proofRef = "proof_ref"
         case agent = "agent"
         case source = "source"
+        case status = "status"
+        case reviewedBy = "reviewed_by"
+        case reviewedAt = "reviewed_at"
+        case reviewNote = "review_note"
     }
+}
+
+/// BountyClaimStatus is where a claim stands (BountySubmissionDTO.Status).
+public struct BountyClaimStatus: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let bountyClaimGranted = BountyClaimStatus(rawValue: "granted")
+    public static let bountyClaimPending = BountyClaimStatus(rawValue: "pending")
+    public static let bountyClaimRejected = BountyClaimStatus(rawValue: "rejected")
 }
 
 /// SubmitBountyRequest is used to claim a bounty reward. proof_id names the
@@ -5721,7 +5757,9 @@ public struct SubmitBountyRequest: Codable, Sendable {
     }
 }
 
-/// SubmitBountyResponse is returned when claiming a bounty.
+/// SubmitBountyResponse is returned when claiming a bounty. A claim held for
+/// review has submission.status pending and no granted_amount: it pays once
+/// staff approve it.
 public struct SubmitBountyResponse: Codable, Sendable {
     @Indirect public var submission: BountySubmissionDTO
     public var grantedAmount: Int?

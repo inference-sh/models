@@ -2922,13 +2922,18 @@ type BountyProgramDTO struct {
 	// a saved payment method. The claim is refused with 402
 	// payment_method_required and no claim is recorded, so it can be retried
 	// once a card is on file.
-	RequiresPaymentMethod bool       `json:"requires_payment_method"`
-	Status                string     `json:"status"`
-	NoticeText            string     `json:"notice_text"`
-	NoticeCooldownH       int        `json:"notice_cooldown_hours"`
-	NoticePriority        int        `json:"notice_priority"`
-	StartsAt              *time.Time `json:"starts_at,omitempty"`
-	EndsAt                *time.Time `json:"ends_at,omitempty"`
+	RequiresPaymentMethod bool `json:"requires_payment_method"`
+	// RequiresReview holds each claim for staff approval: the claim is
+	// recorded as pending and pays only once approved. Claims with "text"
+	// or "none" proof are always reviewed, whatever this says, because
+	// nothing about the proof can be checked.
+	RequiresReview  bool       `json:"requires_review"`
+	Status          string     `json:"status"`
+	NoticeText      string     `json:"notice_text"`
+	NoticeCooldownH int        `json:"notice_cooldown_hours"`
+	NoticePriority  int        `json:"notice_priority"`
+	StartsAt        *time.Time `json:"starts_at,omitempty"`
+	EndsAt          *time.Time `json:"ends_at,omitempty"`
 }
 
 // BountySubmissionDTO is the API representation of a bounty claim.
@@ -2941,7 +2946,22 @@ type BountySubmissionDTO struct {
 	ProofRef           string `json:"proof_ref"`
 	Agent              string `json:"agent,omitempty"`
 	Source             string `json:"source,omitempty"`
+	// Status is granted (paid), pending (held for staff review, not paid
+	// yet) or rejected (reviewed and refused, never paid).
+	Status     BountyClaimStatus `json:"status"`
+	ReviewedBy string            `json:"reviewed_by,omitempty"`
+	ReviewedAt *time.Time        `json:"reviewed_at,omitempty"`
+	ReviewNote string            `json:"review_note,omitempty"`
 }
+
+// BountyClaimStatus is where a claim stands (BountySubmissionDTO.Status).
+type BountyClaimStatus string
+
+const (
+	BountyClaimGranted  BountyClaimStatus = "granted"
+	BountyClaimPending  BountyClaimStatus = "pending"
+	BountyClaimRejected BountyClaimStatus = "rejected"
+)
 
 // SubmitBountyRequest is used to claim a bounty reward. proof_id names the
 // proof the program's proof_type asks for: an app (id or namespace/name) for
@@ -2954,7 +2974,9 @@ type SubmitBountyRequest struct {
 	Source   string `json:"source,omitempty"`
 }
 
-// SubmitBountyResponse is returned when claiming a bounty.
+// SubmitBountyResponse is returned when claiming a bounty. A claim held for
+// review has submission.status pending and no granted_amount: it pays once
+// staff approve it.
 type SubmitBountyResponse struct {
 	Submission    BountySubmissionDTO `json:"submission"`
 	GrantedAmount int64               `json:"granted_amount,omitempty"`

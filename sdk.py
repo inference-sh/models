@@ -1400,7 +1400,9 @@ class SubmitBountyRequest(TypedDict, total=False):
     agent: str
     source: str
 
-# SubmitBountyResponse is returned when claiming a bounty.
+# SubmitBountyResponse is returned when claiming a bounty. A claim held for
+# review has submission.status pending and no granted_amount: it pays once
+# staff approve it.
 class SubmitBountyResponse(TypedDict, total=False):
     submission: BountySubmissionDTO
     granted_amount: int
@@ -5379,6 +5381,11 @@ class BountyProgramDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False)
     # payment_method_required and no claim is recorded, so it can be retried
     # once a card is on file.
     requires_payment_method: bool
+    # RequiresReview holds each claim for staff approval: the claim is
+    # recorded as pending and pays only once approved. Claims with "text"
+    # or "none" proof are always reviewed, whatever this says, because
+    # nothing about the proof can be checked.
+    requires_review: bool
     status: str
     notice_text: str
     notice_cooldown_hours: int
@@ -5394,6 +5401,12 @@ class BountySubmissionDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=Fal
     proof_ref: str
     agent: str
     source: str
+    # Status is granted (paid), pending (held for staff review, not paid
+    # yet) or rejected (reviewed and refused, never paid).
+    status: BountyClaimStatus
+    reviewed_by: str
+    reviewed_at: Optional[str]
+    review_note: str
 
 # ChatMessageDTO for API responses
 class ChatMessageDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -6283,6 +6296,11 @@ class ScopeCategory(str, Enum):
     WORKSPACE = "workspace"
     ACCOUNT = "account"
     PLATFORM = "platform"
+
+class BountyClaimStatus(str, Enum):
+    BOUNTY_CLAIM_GRANTED = "granted"
+    BOUNTY_CLAIM_PENDING = "pending"
+    BOUNTY_CLAIM_REJECTED = "rejected"
 
 class AlwaysAllowScope(str, Enum):
     # AlwaysAllowScopeExact: this call exactly (each piece of the command,
