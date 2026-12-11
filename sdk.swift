@@ -1024,9 +1024,10 @@ public struct AgentVersionDTO: Codable, Sendable {
     /// ContentGuard is the agent's tool-result guard; absent is the
     /// platform's mode.
     @Indirect public var contentGuard: ContentGuardConfig?
-    /// APIScopes is the inference.sh access the sandboxes its
-    /// sandbox_create makes get, cut to what the run can hand on. Absent:
-    /// none.
+    /// APIScopes is the agent's inference.sh access: what the sandboxes
+    /// its sandbox_create makes get, and what a tool whose auth is the
+    /// inference provider calls this API with, cut to what the run can
+    /// hand on. Absent: none.
     public var apiScopes: [Scope]?
     /// Vault is the id of the agent's vault: a run of it by a member of the
     /// agent's team takes its logins and secrets from this vault alone (a
@@ -1208,9 +1209,11 @@ public struct AgentConfigInput: Codable, Sendable {
     public var hooks: [LifecycleHookConfig]?
     public var outputSchema: JSONValue?
     @Indirect public var contentGuard: ContentGuardConfig?
-    /// APIScopes is the inference.sh access the sandboxes it makes get:
-    /// reads, apps:execute, files:write and apps:write, none the writer
-    /// does not hold.
+    /// APIScopes is the agent's inference.sh access, for the sandboxes it
+    /// makes and for a tool whose auth is the inference provider
+    /// (auth: {type: credential, provider: inference}): reads,
+    /// apps:execute, files:write and apps:write, and for a tool
+    /// store:pricing and store:submit; none the writer does not hold.
     public var apiScopes: [Scope]?
     /// Vault names the agent's vault, by id or by name (stored as the id):
     /// a run of it by a member of the agent's team takes its logins and
@@ -3237,8 +3240,10 @@ public struct ScopeDefinition: Codable, Sendable {
     /// apps, agents, flows).
     public var costsCredits: Bool?
     /// Sandbox: a sandbox may be granted it (its inference.sh access,
-    /// AgentVersionDTO.APIScopes, CreateSandboxRequest.APIScopes); the
-    /// allowlist is models.SandboxMayHold.
+    /// CreateSandboxRequest.APIScopes, and what an agent's sandboxes hold
+    /// of AgentVersionDTO.APIScopes); the allowlist is
+    /// models.SandboxMayHold. An agent version may also declare what only
+    /// its tools' calls to this API hold (models.RunTokenMayHold).
     public var sandbox: Bool?
 
     public init(
@@ -7550,6 +7555,13 @@ public struct EgressGrantSource: RawRepresentable, Codable, Hashable, Sendable {
     public static let ownerApproval = EgressGrantSource(rawValue: "owner_approval")
     public static let connectedOffer = EgressGrantSource(rawValue: "connected_offer")
     public static let reconnect = EgressGrantSource(rawValue: "reconnect")
+    /// EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+    /// made already (POST /sandboxes/{id}/grants).
+    public static let ownerAdded = EgressGrantSource(rawValue: "owner_added")
+    /// EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+    /// the login (POST /sandboxes/{id}/grants/requests); allowed only once
+    /// the owner approves.
+    public static let boxRequest = EgressGrantSource(rawValue: "box_request")
 }
 
 /// EgressGrantReason is why a grant was declined or ended.
@@ -7594,6 +7606,9 @@ public struct EgressGrantDTO: Codable, Sendable {
     public var host: String?
     /// Reason is why it was declined or ended.
     public var reason: EgressGrantReason?
+    /// InterruptID is the open ask while asked: the interrupt its owner
+    /// answers (POST /interrupts/{id}/resolve).
+    public var interruptId: String?
     public var createdAt: String
     public var updatedAt: String
     public var endedAt: String?
@@ -7610,6 +7625,7 @@ public struct EgressGrantDTO: Codable, Sendable {
         credentialId: String? = nil,
         host: String? = nil,
         reason: EgressGrantReason? = nil,
+        interruptId: String? = nil,
         createdAt: String = "",
         updatedAt: String = "",
         endedAt: String? = nil
@@ -7625,6 +7641,7 @@ public struct EgressGrantDTO: Codable, Sendable {
         self.credentialId = credentialId
         self.host = host
         self.reason = reason
+        self.interruptId = interruptId
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.endedAt = endedAt
@@ -7642,9 +7659,75 @@ public struct EgressGrantDTO: Codable, Sendable {
         case credentialId = "credential_id"
         case host = "host"
         case reason = "reason"
+        case interruptId = "interrupt_id"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case endedAt = "ended_at"
+    }
+}
+
+/// AddSandboxGrantsRequest is POST /sandboxes/{id}/grants: the owner adds
+/// logins to a sandbox made already, as create's credentials do (the same
+/// entries, checked the same way): each becomes the sandbox's grant in its
+/// mode (auto allowed now, with the login resolved now; ask asked on first
+/// use) and joins its credentials, so a restart keeps it. A box running on
+/// an engine that takes egress_grant gets the new bindings at once; any
+/// other gets them at its next lookup or start. Owner only, scope
+/// sandboxes:write; a sandbox's own token never grants itself a login.
+public struct AddSandboxGrantsRequest: Codable, Sendable {
+    public var credentials: [SandboxCredential]?
+
+    public init(
+        credentials: [SandboxCredential]? = nil
+    ) {
+        self.credentials = credentials
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case credentials = "credentials"
+    }
+}
+
+/// SandboxGrantRequestBody is POST /sandboxes/{id}/grants/requests, called
+/// with the sandbox's own token: the box asks its owner for Provider's
+/// login (a provider slug). It never grants: the owner is asked (a
+/// notification and email; answered at POST /interrupts/{id}/resolve), and
+/// the answer is the grant's. Asking again while an ask is open returns the
+/// same one. The answer is the sandbox's grant of Provider: allowed when it
+/// has the login already, asked (InterruptID) while the owner decides.
+public struct SandboxGrantRequestBody: Codable, Sendable {
+    public var provider: String
+
+    public init(
+        provider: String = ""
+    ) {
+        self.provider = provider
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case provider = "provider"
+    }
+}
+
+/// SandboxEnvResponse is GET /sandboxes/{id}/env, called with the
+/// sandbox's own token or box key: the placeholder each of its logins
+/// travels as, by the name a tool reads it from (GH_TOKEN), for a process
+/// a remote_exec did not start (belt sandbox env). Placeholders only,
+/// never a value: the gateway swaps a placeholder for its value at egress.
+/// The same set every remote_exec's Env carries: the bindings the box's
+/// gateway holds (allowed, or asked on first use). ?name= keeps that one
+/// name. Empty on an engine that does not take the API's placeholders.
+public struct SandboxEnvResponse: Codable, Sendable {
+    public var env: [String: String]?
+
+    public init(
+        env: [String: String]? = nil
+    ) {
+        self.env = env
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case env = "env"
     }
 }
 
@@ -8364,6 +8447,19 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// sent none (EngineCapabilities.Takes), and a task that may get one
     /// requires it.
     public static let egressHostAny = EngineCapability(rawValue: "egress_host_any")
+    /// EngineCapabilityEgressGrantPush: the engine takes egress_grant
+    /// (WsEgressGrantPayload): pending bindings added to a running
+    /// sandbox's box at once, as a lookup answer's are, its lookup memo for
+    /// their hosts forgotten. Any other engine gets them at the box's next
+    /// lookup or start.
+    public static let egressGrantPush = EngineCapability(rawValue: "egress_grant_push")
+    /// EngineCapabilityEgressPlaceholders: the engine's gateway puts a
+    /// managed sandbox's binding in force with the placeholder the API
+    /// sends (BoundSecret.Placeholder) and refuses a malformed one. Only a
+    /// sandbox on such an engine is given its placeholders after start
+    /// (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
+    /// its own, which the API does not know.
+    public static let egressPlaceholders = EngineCapability(rawValue: "egress_placeholders")
 }
 
 /// EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -8967,6 +9063,10 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// the account.
     public static let accountDeactivated = ErrorCode(rawValue: "account_deactivated")
     public static let accountBanned = ErrorCode(rawValue: "account_banned")
+    /// ErrorCodeSSORequired (403): the account's organization enforces its
+    /// SAML single sign-on, so a sign-in by any other method (magic link,
+    /// OAuth) is refused. Sign in through the organization's SSO.
+    public static let ssoRequired = ErrorCode(rawValue: "sso_required")
     /// ErrorCodePublishQuarantined (403): the account may not make the row
     /// public or unlisted yet: it is new (younger than 72 hours), its email
     /// is not verified, or it is flagged (abuse.CheckPublish). Meta is
@@ -9072,7 +9172,7 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// already has an open request for it.
     public static let alreadyEntitled = ErrorCode(rawValue: "already_entitled")
     public static let requestOpen = ErrorCode(rawValue: "request_open")
-    /// ErrorCodeNothingToInvoice (409): a statement was asked for a payer
+    /// ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
     /// that owes nothing beyond its open invoices (GET /admin/invoices/preview
     /// shows the due amount).
     public static let nothingToInvoice = ErrorCode(rawValue: "nothing_to_invoice")
@@ -9093,6 +9193,10 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// so a caller who does not own it is not served it. One answer whatever
     /// took it down.
     public static let listingNotLive = ErrorCode(rawValue: "listing_not_live")
+    /// VersionNotReviewed (403): the caller named a version (a pin) of an
+    /// app, agent or skill listed in the store that store review did not
+    /// pass, and does not own it. Pin a reviewed version or @live.
+    public static let versionNotReviewed = ErrorCode(rawValue: "version_not_reviewed")
     public static let appMaintenance = ErrorCode(rawValue: "app_maintenance")
     public static let invalidTransition = ErrorCode(rawValue: "invalid_transition")
     /// Maintenance (503, Retry-After): the platform is draining for
@@ -11368,6 +11472,11 @@ public struct InterruptDTO: Codable, Sendable {
     /// raised. Shown on an ancestor chat (its pending_interrupts), ChatID
     /// is the sub-agent's chat, not the one read.
     @Indirect public var origin: InterruptOrigin?
+    /// Hold is what it does to the run of the chat it is read on while
+    /// pending: "run" and that run waits for the answer, "none" and the run
+    /// keeps working beside it. Empty on one raised before holds were
+    /// stored.
+    public var hold: InterruptHold?
 
     public init(
         id: String = "",
@@ -11392,7 +11501,8 @@ public struct InterruptDTO: Codable, Sendable {
         resolvedData: JSONValue? = nil,
         expiresAt: String? = nil,
         meta: JSONValue? = nil,
-        origin: InterruptOrigin? = nil
+        origin: InterruptOrigin? = nil,
+        hold: InterruptHold? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -11417,6 +11527,7 @@ public struct InterruptDTO: Codable, Sendable {
         self.expiresAt = expiresAt
         self.meta = meta
         self.origin = origin
+        self.hold = hold
     }
 
     enum CodingKeys: String, CodingKey {
@@ -11443,6 +11554,7 @@ public struct InterruptDTO: Codable, Sendable {
         case expiresAt = "expires_at"
         case meta = "meta"
         case origin = "origin"
+        case hold = "hold"
     }
 }
 
@@ -11763,7 +11875,7 @@ public struct KnowledgeVersionDTO: Codable, Sendable {
     public var metadata: [String: String]?
     /// extraction provenance, e.g. "claude-code:853f9a75-..."
     public var origin: String?
-    /// OKF actor: "claude-code/opus-4-6", "human:ok@inference.sh"
+    /// OKF actor: "claude-code/opus-4-6", "human:jane@example.com"
     public var generatedBy: String?
     public var sourceUrl: String?
     public var mutationType: String?
@@ -14535,11 +14647,15 @@ public struct RequirementType: RawRepresentable, Codable, Hashable, Sendable {
     /// RequirementTypeVariable: an environment variable the app declares
     /// under vars: that the team has not set and the app gives no default.
     public static let variable = RequirementType(rawValue: "variable")
+    /// RequirementTypeNotGranted: asked with a sandbox's own token, the
+    /// sandbox's owner has the login but has not added it to this sandbox
+    /// (its egress grants). The box asks for it (SetupActionRequestGrant).
+    public static let notGranted = RequirementType(rawValue: "not_granted")
 }
 
 /// RequirementError represents a single missing requirement with actionable info
 public struct RequirementError: Codable, Sendable {
-    /// "secret" | "credential" | "scope"
+    /// "secret" | "credential" | "scope" | "variable" | "not_granted"
     public var type: RequirementType
     /// The requirement key that's missing
     public var key: String
@@ -14578,6 +14694,10 @@ public struct SetupActionType: RawRepresentable, Codable, Hashable, Sendable {
     /// SetupActionAddVariable: set the team's variable RequirementError.Key
     /// (PUT /variables/{key}).
     public static let setupActionAddVariable = SetupActionType(rawValue: "add_variable")
+    /// SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+    /// login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+    /// sandbox credentials request <provider>).
+    public static let setupActionRequestGrant = SetupActionType(rawValue: "request_grant")
 }
 
 /// SetupAction provides actionable info for resolving a missing requirement
@@ -14829,6 +14949,25 @@ public struct StartSandboxRequest: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case freshDisk = "fresh_disk"
         case upgradeImage = "upgrade_image"
+    }
+}
+
+/// StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+public struct StopSandboxRequest: Codable, Sendable {
+    /// Force stops the box now, killing the commands still running on it.
+    /// Without it the sandbox takes no new commands and stops once those
+    /// running end, or after a grace of 2 minutes with them still running
+    /// (status_reason says which it waits for).
+    public var force: Bool?
+
+    public init(
+        force: Bool? = nil
+    ) {
+        self.force = force
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case force = "force"
     }
 }
 
@@ -21111,6 +21250,24 @@ public struct GraphEdgeType: RawRepresentable, Codable, Hashable, Sendable {
     public static let output = GraphEdgeType(rawValue: "output")
 }
 
+/// InterruptHold is what a pending interrupt does to the run it was raised
+/// in, chosen by whoever raises it (domain.InterruptSubject.Hold).
+public struct InterruptHold: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// InterruptHoldRun, the default: the run waits for the answer. No turn
+    /// of the run starts while it is pending, whatever is sent to the chat
+    /// meanwhile is queued behind the run, and the interrupt ends with the
+    /// run.
+    public static let run = InterruptHold(rawValue: "run")
+    /// InterruptHoldNone: the run keeps working beside it, and it stays
+    /// open when the run ends, for whoever answers it and whichever run
+    /// asks next. For a question that is not the run's person's to answer
+    /// (a secret send its owner is asked about), or that nobody watches.
+    public static let none = InterruptHold(rawValue: "none")
+}
+
 /// InterruptOrigin is the sub-agent an interrupt came from, on an interrupt
 /// a sub-agent's run raised: what an ancestor chat's card names.
 public struct InterruptOrigin: Codable, Sendable {
@@ -21868,6 +22025,10 @@ public struct StepUpAction: RawRepresentable, Codable, Hashable, Sendable {
     public static let stepUpTeamMemberChange = StepUpAction(rawValue: "team_member_change")
     /// StepUpTeamSSOChange: change who can enter a team through SSO.
     public static let stepUpTeamSSOChange = StepUpAction(rawValue: "team_sso_change")
+    /// StepUpRunScopeGrant: let an agent run the person started use one of
+    /// their scopes it was not started with, until it ends (target:
+    /// run|scope).
+    public static let stepUpRunScopeGrant = StepUpAction(rawValue: "run_scope_grant")
 }
 
 /// TeamMemberAddOutcome is what adding an existing account to a team by email
@@ -22093,6 +22254,10 @@ public struct CredentialProvider: RawRepresentable, Codable, Hashable, Sendable 
     public static let discord = CredentialProvider(rawValue: "discord")
     public static let gcp = CredentialProvider(rawValue: "gcp")
     public static let reddit = CredentialProvider(rawValue: "reddit")
+    /// CredentialProviderInference is this API itself: nobody connects it
+    /// and nothing is stored for it. An agent's call tool that names it
+    /// calls the API as the run it is called in (authmethod.RunLogin).
+    public static let inference = CredentialProvider(rawValue: "inference")
 }
 
 /// CredentialType describes the credential category.
@@ -23096,6 +23261,7 @@ public struct InterruptReason: RawRepresentable, Codable, Hashable, Sendable {
 
     public static let wait = InterruptReason(rawValue: "wait")
     public static let egressLogin = InterruptReason(rawValue: "egress_login")
+    public static let runScope = InterruptReason(rawValue: "run_scope")
     public static let subagent = InterruptReason(rawValue: "subagent")
     public static let toolApproval = InterruptReason(rawValue: "tool_approval")
     public static let clientTool = InterruptReason(rawValue: "client_tool")
@@ -23193,6 +23359,7 @@ public struct InterruptResourceType: RawRepresentable, Codable, Hashable, Sendab
 
     public static let interruptResourceTurn = InterruptResourceType(rawValue: "turn")
     public static let interruptResourceSecretSend = InterruptResourceType(rawValue: "secret_send")
+    public static let interruptResourceSandboxLogin = InterruptResourceType(rawValue: "sandbox_login")
     public static let interruptResourceToolInvocation = InterruptResourceType(rawValue: "tool_invocation")
     public static let interruptResourceHookEvent = InterruptResourceType(rawValue: "hook_event")
 }

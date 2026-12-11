@@ -354,9 +354,10 @@ export interface AgentVersionDTO extends BaseModelDTO, PermissionModelDTO {
    */
   content_guard?: ContentGuardConfig;
   /**
-   * APIScopes is the inference.sh access the sandboxes its
-   * sandbox_create makes get, cut to what the run can hand on. Absent:
-   * none.
+   * APIScopes is the agent's inference.sh access: what the sandboxes
+   * its sandbox_create makes get, and what a tool whose auth is the
+   * inference provider calls this API with, cut to what the run can
+   * hand on. Absent: none.
    */
   api_scopes?: Scope[];
   /**
@@ -432,9 +433,11 @@ export interface AgentConfigInput {
   output_schema?: any;
   content_guard?: ContentGuardConfig;
   /**
-   * APIScopes is the inference.sh access the sandboxes it makes get:
-   * reads, apps:execute, files:write and apps:write, none the writer
-   * does not hold.
+   * APIScopes is the agent's inference.sh access, for the sandboxes it
+   * makes and for a tool whose auth is the inference provider
+   * (auth: {type: credential, provider: inference}): reads,
+   * apps:execute, files:write and apps:write, and for a tool
+   * store:pricing and store:submit; none the writer does not hold.
    */
   api_scopes?: Scope[];
   /**
@@ -1742,8 +1745,10 @@ export interface ScopeDefinition {
   costs_credits?: boolean;
   /**
    * Sandbox: a sandbox may be granted it (its inference.sh access,
-   * AgentVersionDTO.APIScopes, CreateSandboxRequest.APIScopes); the
-   * allowlist is models.SandboxMayHold.
+   * CreateSandboxRequest.APIScopes, and what an agent's sandboxes hold
+   * of AgentVersionDTO.APIScopes); the allowlist is
+   * models.SandboxMayHold. An agent version may also declare what only
+   * its tools' calls to this API hold (models.RunTokenMayHold).
    */
   sandbox?: boolean;
 }
@@ -3687,13 +3692,26 @@ export type EgressGrantSource =
   | "sandbox_create"
   | "owner_approval"
   | "connected_offer"
-  | "reconnect";
+  | "reconnect"
+  | "owner_added"
+  | "box_request";
 export const EgressGrantSourceAppDeclared: EgressGrantSource = "app_declared";
 export const EgressGrantSourceAgentConfig: EgressGrantSource = "agent_config";
 export const EgressGrantSourceSandboxCreate: EgressGrantSource = "sandbox_create";
 export const EgressGrantSourceOwnerApproval: EgressGrantSource = "owner_approval";
 export const EgressGrantSourceConnectedOffer: EgressGrantSource = "connected_offer";
 export const EgressGrantSourceReconnect: EgressGrantSource = "reconnect";
+/**
+ * EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+ * made already (POST /sandboxes/{id}/grants).
+ */
+export const EgressGrantSourceOwnerAdded: EgressGrantSource = "owner_added";
+/**
+ * EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+ * the login (POST /sandboxes/{id}/grants/requests); allowed only once
+ * the owner approves.
+ */
+export const EgressGrantSourceBoxRequest: EgressGrantSource = "box_request";
 /**
  * EgressGrantReason is why a grant was declined or ended.
  */
@@ -3756,9 +3774,52 @@ export interface EgressGrantDTO {
    * Reason is why it was declined or ended.
    */
   reason?: EgressGrantReason;
+  /**
+   * InterruptID is the open ask while asked: the interrupt its owner
+   * answers (POST /interrupts/{id}/resolve).
+   */
+  interrupt_id?: string;
   created_at: string /* RFC3339 */;
   updated_at: string /* RFC3339 */;
   ended_at?: string /* RFC3339 */;
+}
+/**
+ * AddSandboxGrantsRequest is POST /sandboxes/{id}/grants: the owner adds
+ * logins to a sandbox made already, as create's credentials do (the same
+ * entries, checked the same way): each becomes the sandbox's grant in its
+ * mode (auto allowed now, with the login resolved now; ask asked on first
+ * use) and joins its credentials, so a restart keeps it. A box running on
+ * an engine that takes egress_grant gets the new bindings at once; any
+ * other gets them at its next lookup or start. Owner only, scope
+ * sandboxes:write; a sandbox's own token never grants itself a login.
+ */
+export interface AddSandboxGrantsRequest {
+  credentials: SandboxCredential[];
+}
+/**
+ * SandboxGrantRequestBody is POST /sandboxes/{id}/grants/requests, called
+ * with the sandbox's own token: the box asks its owner for Provider's
+ * login (a provider slug). It never grants: the owner is asked (a
+ * notification and email; answered at POST /interrupts/{id}/resolve), and
+ * the answer is the grant's. Asking again while an ask is open returns the
+ * same one. The answer is the sandbox's grant of Provider: allowed when it
+ * has the login already, asked (InterruptID) while the owner decides.
+ */
+export interface SandboxGrantRequestBody {
+  provider: string;
+}
+/**
+ * SandboxEnvResponse is GET /sandboxes/{id}/env, called with the
+ * sandbox's own token or box key: the placeholder each of its logins
+ * travels as, by the name a tool reads it from (GH_TOKEN), for a process
+ * a remote_exec did not start (belt sandbox env). Placeholders only,
+ * never a value: the gateway swaps a placeholder for its value at egress.
+ * The same set every remote_exec's Env carries: the bindings the box's
+ * gateway holds (allowed, or asked on first use). ?name= keeps that one
+ * name. Empty on an engine that does not take the API's placeholders.
+ */
+export interface SandboxEnvResponse {
+  env: { [key: string]: string};
 }
 /**
  * EngineConfig holds engine configuration (no gorm tags).
@@ -3969,7 +4030,9 @@ export type EngineCapability =
   | "egress_forms"
   | "egress_h2"
   | "egress_host_suffix"
-  | "egress_host_any";
+  | "egress_host_any"
+  | "egress_grant_push"
+  | "egress_placeholders";
 /**
  * EngineCapabilityEgressGateway: the engine runs its sandboxes behind
  * the egress gateway, so it can take bound secrets (the v2 secrets
@@ -4091,6 +4154,23 @@ export const EngineCapabilityEgressHostSuffix: EngineCapability = "egress_host_s
  * requires it.
  */
 export const EngineCapabilityEgressHostAny: EngineCapability = "egress_host_any";
+/**
+ * EngineCapabilityEgressGrantPush: the engine takes egress_grant
+ * (WsEgressGrantPayload): pending bindings added to a running
+ * sandbox's box at once, as a lookup answer's are, its lookup memo for
+ * their hosts forgotten. Any other engine gets them at the box's next
+ * lookup or start.
+ */
+export const EngineCapabilityEgressGrantPush: EngineCapability = "egress_grant_push";
+/**
+ * EngineCapabilityEgressPlaceholders: the engine's gateway puts a
+ * managed sandbox's binding in force with the placeholder the API
+ * sends (BoundSecret.Placeholder) and refuses a malformed one. Only a
+ * sandbox on such an engine is given its placeholders after start
+ * (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
+ * its own, which the API does not know.
+ */
+export const EngineCapabilityEgressPlaceholders: EngineCapability = "egress_placeholders";
 /**
  * EngineCapabilities is a set of capabilities, kept as a list. Nil and
  * empty are the same: nothing beyond the base contract.
@@ -4327,6 +4407,7 @@ export type ErrorCode =
   | "last_owner"
   | "account_deactivated"
   | "account_banned"
+  | "sso_required"
   | "publish_quarantined"
   | "file_in_use"
   | "person_required"
@@ -4366,6 +4447,7 @@ export type ErrorCode =
   | "code_confirmation_required"
   | "app_retired"
   | "listing_not_live"
+  | "version_not_reviewed"
   | "app_maintenance"
   | "invalid_transition"
   | "maintenance"
@@ -4456,6 +4538,12 @@ export const ErrorCodeLastOwner: ErrorCode = "last_owner";
  */
 export const ErrorCodeAccountDeactivated: ErrorCode = "account_deactivated";
 export const ErrorCodeAccountBanned: ErrorCode = "account_banned";
+/**
+ * ErrorCodeSSORequired (403): the account's organization enforces its
+ * SAML single sign-on, so a sign-in by any other method (magic link,
+ * OAuth) is refused. Sign in through the organization's SSO.
+ */
+export const ErrorCodeSSORequired: ErrorCode = "sso_required";
 /**
  * ErrorCodePublishQuarantined (403): the account may not make the row
  * public or unlisted yet: it is new (younger than 72 hours), its email
@@ -4600,7 +4688,7 @@ export const ErrorCodeAlreadyClaimed: ErrorCode = "already_claimed";
 export const ErrorCodeAlreadyEntitled: ErrorCode = "already_entitled";
 export const ErrorCodeRequestOpen: ErrorCode = "request_open";
 /**
- * ErrorCodeNothingToInvoice (409): a statement was asked for a payer
+ * ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
  * that owes nothing beyond its open invoices (GET /admin/invoices/preview
  * shows the due amount).
  */
@@ -4630,6 +4718,12 @@ export const ErrorCodeAppRetired: ErrorCode = "app_retired";
  * took it down.
  */
 export const ErrorCodeListingNotLive: ErrorCode = "listing_not_live";
+/**
+ * VersionNotReviewed (403): the caller named a version (a pin) of an
+ * app, agent or skill listed in the store that store review did not
+ * pass, and does not own it. Pin a reviewed version or @live.
+ */
+export const ErrorCodeVersionNotReviewed: ErrorCode = "version_not_reviewed";
 export const ErrorCodeAppMaintenance: ErrorCode = "app_maintenance";
 export const ErrorCodeInvalidTransition: ErrorCode = "invalid_transition";
 /**
@@ -5377,6 +5471,13 @@ export interface InterruptDTO extends BaseModelDTO, PermissionModelDTO {
    * is the sub-agent's chat, not the one read.
    */
   origin?: InterruptOrigin;
+  /**
+   * Hold is what it does to the run of the chat it is read on while
+   * pending: "run" and that run waits for the answer, "none" and the run
+   * keeps working beside it. Empty on one raised before holds were
+   * stored.
+   */
+  hold?: InterruptHold;
 }
 /**
  * KnowledgeFile represents a file in a knowledge entry
@@ -5447,7 +5548,7 @@ export interface KnowledgeVersionDTO extends BaseModelDTO {
   scope?: string[]; // environment signals for project scoping
   metadata?: { [key: string]: string};
   origin?: string; // extraction provenance, e.g. "claude-code:853f9a75-..."
-  generated_by?: string; // OKF actor: "claude-code/opus-4-6", "human:ok@inference.sh"
+  generated_by?: string; // OKF actor: "claude-code/opus-4-6", "human:jane@example.com"
   source_url?: string;
   mutation_type?: string;
   version_notes?: string;
@@ -6302,7 +6403,12 @@ export interface SuggestResult {
 /**
  * RequirementType identifies the kind of missing requirement.
  */
-export type RequirementType = "secret" | "credential" | "scope" | "variable";
+export type RequirementType =
+  | "secret"
+  | "credential"
+  | "scope"
+  | "variable"
+  | "not_granted";
 /**
  * Requirement error types
  */
@@ -6321,10 +6427,16 @@ export const RequirementTypeScope: RequirementType = "scope";
  */
 export const RequirementTypeVariable: RequirementType = "variable";
 /**
+ * RequirementTypeNotGranted: asked with a sandbox's own token, the
+ * sandbox's owner has the login but has not added it to this sandbox
+ * (its egress grants). The box asks for it (SetupActionRequestGrant).
+ */
+export const RequirementTypeNotGranted: RequirementType = "not_granted";
+/**
  * RequirementError represents a single missing requirement with actionable info
  */
 export interface RequirementError {
-  type: RequirementType; // "secret" | "credential" | "scope"
+  type: RequirementType; // "secret" | "credential" | "scope" | "variable" | "not_granted"
   key: string; // The requirement key that's missing
   message: string; // Human-readable error message
   action?: SetupAction;
@@ -6332,7 +6444,12 @@ export interface RequirementError {
 /**
  * SetupActionType identifies the kind of action needed to resolve a requirement.
  */
-export type SetupActionType = "add_secret" | "connect" | "add_scopes" | "add_variable";
+export type SetupActionType =
+  | "add_secret"
+  | "connect"
+  | "add_scopes"
+  | "add_variable"
+  | "request_grant";
 export const SetupActionAddSecret: SetupActionType = "add_secret";
 export const SetupActionConnect: SetupActionType = "connect";
 export const SetupActionAddScopes: SetupActionType = "add_scopes";
@@ -6341,6 +6458,12 @@ export const SetupActionAddScopes: SetupActionType = "add_scopes";
  * (PUT /variables/{key}).
  */
 export const SetupActionAddVariable: SetupActionType = "add_variable";
+/**
+ * SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+ * login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+ * sandbox credentials request <provider>).
+ */
+export const SetupActionRequestGrant: SetupActionType = "request_grant";
 /**
  * SetupAction provides actionable info for resolving a missing requirement
  */
@@ -6456,6 +6579,18 @@ export interface StartSandboxRequest {
    * and it starts on a new one.
    */
   upgrade_image?: boolean;
+}
+/**
+ * StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+ */
+export interface StopSandboxRequest {
+  /**
+   * Force stops the box now, killing the commands still running on it.
+   * Without it the sandbox takes no new commands and stops once those
+   * running end, or after a grace of 2 minutes with them still running
+   * (status_reason says which it waits for).
+   */
+  force?: boolean;
 }
 /**
  * CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
@@ -9646,6 +9781,25 @@ export const GraphEdgeTypeOutput: GraphEdgeType = "output";
  */
 export const InterruptResourceTurn: InterruptResourceType = "turn";
 /**
+ * InterruptHold is what a pending interrupt does to the run it was raised
+ * in, chosen by whoever raises it (domain.InterruptSubject.Hold).
+ */
+export type InterruptHold = "run" | "none";
+/**
+ * InterruptHoldRun, the default: the run waits for the answer. No turn
+ * of the run starts while it is pending, whatever is sent to the chat
+ * meanwhile is queued behind the run, and the interrupt ends with the
+ * run.
+ */
+export const InterruptHoldRun: InterruptHold = "run";
+/**
+ * InterruptHoldNone: the run keeps working beside it, and it stays
+ * open when the run ends, for whoever answers it and whichever run
+ * asks next. For a question that is not the run's person's to answer
+ * (a secret send its owner is asked about), or that nobody watches.
+ */
+export const InterruptHoldNone: InterruptHold = "none";
+/**
  * InterruptReasonWait is a tool call the agent made to wait: the run is
  * paused until the interrupt's deadline, when the expiry sweep settles it
  * (allow), or until a person ends the wait sooner. Its resource is the
@@ -9657,19 +9811,51 @@ export const InterruptReasonWait: InterruptReason = "wait";
  * owner's logins, on the tool call running there (a remote_exec) when the
  * box first reaches the login's host (INF-1173). Its resource is that call
  * (InterruptResourceToolInvocation), which keeps running: the engine holds
- * the request until the answer, and asks for it again
- * (POST /engines/{id}/egress/resolve). Allow gives the login, deny or no
- * answer in time refuses it for the sandbox. Meta is EgressLoginAskMeta.
+ * the request for a while, and asks for the answer again
+ * (POST /engines/{id}/egress/resolve); past that the request is refused
+ * and the call ends. The question holds its run (InterruptHoldRun): the
+ * next turn waits for the answer and starts with it. Allow gives the
+ * login, deny refuses it for the sandbox. Meta is EgressLoginAskMeta.
  */
 export const InterruptReasonEgressLogin: InterruptReason = "egress_login";
+/**
+ * InterruptReasonRunScope asks the person who started an agent run to let
+ * it use one of their inference.sh scopes its token does not hold
+ * (AgentRunService.GrantScope): the run's tool called this API as the run
+ * (the inference provider) and was refused for a scope its agent version
+ * declares and its starter did not hand on. Its resource is that tool call
+ * (InterruptResourceToolInvocation), which stays in progress while the
+ * question holds its run: it is no approval of the call, and nothing that
+ * answers one answers it. An allow, the starter's alone and taking a
+ * step-up from their browser sign-in (StepUpRunScopeGrant), grants the
+ * scope to that run until it ends and sends the call again; a deny, or
+ * nobody answering, fails the call, and the run does not ask for that
+ * scope again. Meta is RunScopeAskMeta.
+ */
+export const InterruptReasonRunScope: InterruptReason = "run_scope";
 /**
  * InterruptResourceSecretSend is a request to send a secret to a host its
  * owner has not approved (INF-1404). Its ResourceID is "<secret ref>|<host>",
  * one pending per pair; its reason is InterruptReasonEgressLogin and its
  * meta an EgressLoginAskMeta naming the Secret and the Approver. It may
- * have no run and no chat (run_id, chat_id "").
+ * have no run and no chat (run_id, chat_id ""), and holds no run
+ * (InterruptHoldNone): it is its owner's question, open for every run
+ * that sends the secret there.
  */
 export const InterruptResourceSecretSend: InterruptResourceType = "secret_send";
+/**
+ * InterruptResourceSandboxLogin asks a sandbox's owner whether its box
+ * gets one of their logins, when no agent's call runs there to ask on (a
+ * sandbox made with belt or an SDK): on first use of a login its
+ * credentials list as ask, or when the box asks for one
+ * (POST /sandboxes/{id}/grants/requests). Its ResourceID is
+ * "<sandbox id>|<provider>" (SandboxLoginResourceID), one pending per
+ * pair; its reason is InterruptReasonEgressLogin, its meta an
+ * EgressLoginAskMeta naming the owner as Approver. It has no run and no
+ * chat: the owner is notified and emailed. Allow gives the login to the
+ * sandbox, deny declines it for the sandbox's life.
+ */
+export const InterruptResourceSandboxLogin: InterruptResourceType = "sandbox_login";
 /**
  * InterruptReasonSubagent is a run's reason, never an interrupt's: the run
  * waits on a question one of its sub-agents' runs asked, shown on its chat
@@ -10091,7 +10277,8 @@ export type StepUpAction =
   | "admin_session"
   | "admin_sensitive"
   | "team_member_change"
-  | "team_sso_change";
+  | "team_sso_change"
+  | "run_scope_grant";
 /**
  * StepUpExport: request an account data export, or a download link.
  */
@@ -10158,6 +10345,12 @@ export const StepUpTeamMemberChange: StepUpAction = "team_member_change";
  * StepUpTeamSSOChange: change who can enter a team through SSO.
  */
 export const StepUpTeamSSOChange: StepUpAction = "team_sso_change";
+/**
+ * StepUpRunScopeGrant: let an agent run the person started use one of
+ * their scopes it was not started with, until it ends (target:
+ * run|scope).
+ */
+export const StepUpRunScopeGrant: StepUpAction = "run_scope_grant";
 /**
  * TeamMemberAddOutcome is what adding an existing account to a team by email
  * did (POST /teams/{id}/members, POST /orgs/{id}/admins).
@@ -10432,7 +10625,8 @@ export type CredentialProvider =
   | "salesforce"
   | "discord"
   | "gcp"
-  | "reddit";
+  | "reddit"
+  | "inference";
 /**
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */
@@ -10477,6 +10671,12 @@ export const CredentialProviderGCP: CredentialProvider = "gcp";
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */
 export const CredentialProviderReddit: CredentialProvider = "reddit";
+/**
+ * CredentialProviderInference is this API itself: nobody connects it
+ * and nothing is stored for it. An agent's call tool that names it
+ * calls the API as the run it is called in (authmethod.RunLogin).
+ */
+export const CredentialProviderInference: CredentialProvider = "inference";
 /**
  * CredentialType describes the credential category.
  */
@@ -11272,6 +11472,7 @@ export const AgentRunStateRejected: AgentRunState = "rejected";
 export type InterruptReason =
   | "wait"
   | "egress_login"
+  | "run_scope"
   | "subagent"
   | "tool_approval"
   | "client_tool"
@@ -11348,7 +11549,12 @@ export const InterruptResolutionDeny: InterruptResolution = "deny";
 /**
  * InterruptResourceType identifies the kind of resource an interrupt gates.
  */
-export type InterruptResourceType = "turn" | "secret_send" | "tool_invocation" | "hook_event";
+export type InterruptResourceType =
+  | "turn"
+  | "secret_send"
+  | "sandbox_login"
+  | "tool_invocation"
+  | "hook_event";
 export const InterruptResourceToolInvocation: InterruptResourceType = "tool_invocation";
 export const InterruptResourceHookEvent: InterruptResourceType = "hook_event";
 /**

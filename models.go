@@ -456,9 +456,10 @@ type AgentVersionDTO struct {
 	// ContentGuard is the agent's tool-result guard; absent is the
 	// platform's mode.
 	ContentGuard *ContentGuardConfig `json:"content_guard,omitempty"`
-	// APIScopes is the inference.sh access the sandboxes its
-	// sandbox_create makes get, cut to what the run can hand on. Absent:
-	// none.
+	// APIScopes is the agent's inference.sh access: what the sandboxes
+	// its sandbox_create makes get, and what a tool whose auth is the
+	// inference provider calls this API with, cut to what the run can
+	// hand on. Absent: none.
 	APIScopes []Scope `json:"api_scopes,omitempty"`
 	// Vault is the id of the agent's vault: a run of it by a member of the
 	// agent's team takes its logins and secrets from this vault alone (a
@@ -518,9 +519,11 @@ type AgentConfigInput struct {
 	Hooks        []LifecycleHookConfig  `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 	OutputSchema *json.RawMessage       `json:"output_schema,omitempty" yaml:"output_schema,omitempty"`
 	ContentGuard *ContentGuardConfig    `json:"content_guard,omitempty" yaml:"content_guard,omitempty"`
-	// APIScopes is the inference.sh access the sandboxes it makes get:
-	// reads, apps:execute, files:write and apps:write, none the writer
-	// does not hold.
+	// APIScopes is the agent's inference.sh access, for the sandboxes it
+	// makes and for a tool whose auth is the inference provider
+	// (auth: {type: credential, provider: inference}): reads,
+	// apps:execute, files:write and apps:write, and for a tool
+	// store:pricing and store:submit; none the writer does not hold.
 	APIScopes []Scope `json:"api_scopes,omitempty" yaml:"api_scopes,omitempty"`
 	// Vault names the agent's vault, by id or by name (stored as the id):
 	// a run of it by a member of the agent's team takes its logins and
@@ -1544,8 +1547,10 @@ type ScopeDefinition struct {
 	// apps, agents, flows).
 	CostsCredits bool `json:"costs_credits,omitempty"`
 	// Sandbox: a sandbox may be granted it (its inference.sh access,
-	// AgentVersionDTO.APIScopes, CreateSandboxRequest.APIScopes); the
-	// allowlist is models.SandboxMayHold.
+	// CreateSandboxRequest.APIScopes, and what an agent's sandboxes hold
+	// of AgentVersionDTO.APIScopes); the allowlist is
+	// models.SandboxMayHold. An agent version may also declare what only
+	// its tools' calls to this API hold (models.RunTokenMayHold).
 	Sandbox bool `json:"sandbox,omitempty"`
 }
 
@@ -3760,6 +3765,13 @@ const (
 	EgressGrantSourceOwnerApproval  EgressGrantSource = "owner_approval"
 	EgressGrantSourceConnectedOffer EgressGrantSource = "connected_offer"
 	EgressGrantSourceReconnect      EgressGrantSource = "reconnect"
+	// EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+	// made already (POST /sandboxes/{id}/grants).
+	EgressGrantSourceOwnerAdded EgressGrantSource = "owner_added"
+	// EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+	// the login (POST /sandboxes/{id}/grants/requests); allowed only once
+	// the owner approves.
+	EgressGrantSourceBoxRequest EgressGrantSource = "box_request"
 )
 
 // EgressGrantReason is why a grant was declined or ended.
@@ -3802,10 +3814,13 @@ type EgressGrantDTO struct {
 	// Host is the first host it was wanted for.
 	Host string `json:"host,omitempty"`
 	// Reason is why it was declined or ended.
-	Reason    EgressGrantReason `json:"reason,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
+	Reason EgressGrantReason `json:"reason,omitempty"`
+	// InterruptID is the open ask while asked: the interrupt its owner
+	// answers (POST /interrupts/{id}/resolve).
+	InterruptID string     `json:"interrupt_id,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
 }
 
 // WsEgressRevokePayload is egress_revoke, API to engine: the bindings
@@ -3825,6 +3840,61 @@ type WsEgressRevokePayload struct {
 	// Reason is the text the gateway answers a refused request with
 	// ("GitHub login is no longer available: it was disconnected").
 	Reason string `json:"reason,omitempty"`
+}
+
+// AddSandboxGrantsRequest is POST /sandboxes/{id}/grants: the owner adds
+// logins to a sandbox made already, as create's credentials do (the same
+// entries, checked the same way): each becomes the sandbox's grant in its
+// mode (auto allowed now, with the login resolved now; ask asked on first
+// use) and joins its credentials, so a restart keeps it. A box running on
+// an engine that takes egress_grant gets the new bindings at once; any
+// other gets them at its next lookup or start. Owner only, scope
+// sandboxes:write; a sandbox's own token never grants itself a login.
+type AddSandboxGrantsRequest struct {
+	Credentials []SandboxCredential `json:"credentials"`
+}
+
+// SandboxGrantRequestBody is POST /sandboxes/{id}/grants/requests, called
+// with the sandbox's own token: the box asks its owner for Provider's
+// login (a provider slug). It never grants: the owner is asked (a
+// notification and email; answered at POST /interrupts/{id}/resolve), and
+// the answer is the grant's. Asking again while an ask is open returns the
+// same one. The answer is the sandbox's grant of Provider: allowed when it
+// has the login already, asked (InterruptID) while the owner decides.
+type SandboxGrantRequestBody struct {
+	Provider string `json:"provider"`
+}
+
+// SandboxEnvResponse is GET /sandboxes/{id}/env, called with the
+// sandbox's own token or box key: the placeholder each of its logins
+// travels as, by the name a tool reads it from (GH_TOKEN), for a process
+// a remote_exec did not start (belt sandbox env). Placeholders only,
+// never a value: the gateway swaps a placeholder for its value at egress.
+// The same set every remote_exec's Env carries: the bindings the box's
+// gateway holds (allowed, or asked on first use). ?name= keeps that one
+// name. Empty on an engine that does not take the API's placeholders.
+type SandboxEnvResponse struct {
+	Env map[string]string `json:"env"`
+}
+
+// WsEgressGrantPayload is egress_grant, API to engine: the sandbox
+// SandboxID was given logins while its box runs (the owner added them, or
+// approved the box's request). Bound are their pending bindings, exactly
+// as a lookup answer names them (EgressResolveResponse.Bound: name, hosts,
+// form, mode, pending, no value). Sent only to an engine with
+// EngineCapabilityEgressGrantPush; any other gets the bindings at its next
+// lookup or the box's next start.
+//
+// The engine adds them to the running box as it adds a lookup answer's new
+// pending bindings (gateway sandbox.renewed: no policy reset, no dropped
+// connection), and forgets its lookup memo for every host they name, so
+// the next request to one of those hosts asks again instead of waiting out
+// the memo. A binding the box holds already keeps its placeholder and its
+// held value. Values come later, on first use, through
+// POST /engines/{id}/egress/resolve as for any pending binding. No ack.
+type WsEgressGrantPayload struct {
+	SandboxID string        `json:"sandbox_id"`
+	Bound     []BoundSecret `json:"bound"`
 }
 
 // WsEgressRevokeAckPayload is egress_revoke_ack, engine to API: the
@@ -4161,6 +4231,19 @@ const (
 	// sent none (EngineCapabilities.Takes), and a task that may get one
 	// requires it.
 	EngineCapabilityEgressHostAny EngineCapability = "egress_host_any"
+	// EngineCapabilityEgressGrantPush: the engine takes egress_grant
+	// (WsEgressGrantPayload): pending bindings added to a running
+	// sandbox's box at once, as a lookup answer's are, its lookup memo for
+	// their hosts forgotten. Any other engine gets them at the box's next
+	// lookup or start.
+	EngineCapabilityEgressGrantPush EngineCapability = "egress_grant_push"
+	// EngineCapabilityEgressPlaceholders: the engine's gateway puts a
+	// managed sandbox's binding in force with the placeholder the API
+	// sends (BoundSecret.Placeholder) and refuses a malformed one. Only a
+	// sandbox on such an engine is given its placeholders after start
+	// (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
+	// its own, which the API does not know.
+	EngineCapabilityEgressPlaceholders EngineCapability = "egress_placeholders"
 )
 
 // EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -5430,6 +5513,11 @@ type InterruptDTO struct {
 	// raised. Shown on an ancestor chat (its pending_interrupts), ChatID
 	// is the sub-agent's chat, not the one read.
 	Origin *InterruptOrigin `json:"origin,omitempty"`
+	// Hold is what it does to the run of the chat it is read on while
+	// pending: "run" and that run waits for the answer, "none" and the run
+	// keeps working beside it. Empty on one raised before holds were
+	// stored.
+	Hold InterruptHold `json:"hold,omitempty"`
 }
 
 // --------------------
@@ -5523,7 +5611,7 @@ type KnowledgeVersionDTO struct {
 	Scope           []string          `json:"scope,omitempty"` // environment signals for project scoping
 	Metadata        map[string]string `json:"metadata,omitempty"`
 	Origin          string            `json:"origin,omitempty"`       // extraction provenance, e.g. "claude-code:853f9a75-..."
-	GeneratedBy     string            `json:"generated_by,omitempty"` // OKF actor: "claude-code/opus-4-6", "human:ok@inference.sh"
+	GeneratedBy     string            `json:"generated_by,omitempty"` // OKF actor: "claude-code/opus-4-6", "human:jane@example.com"
 	SourceURL       string            `json:"source_url,omitempty"`
 	MutationType    string            `json:"mutation_type,omitempty"`
 	VersionNotes    string            `json:"version_notes,omitempty"`
@@ -6833,11 +6921,15 @@ const (
 	// RequirementTypeVariable: an environment variable the app declares
 	// under vars: that the team has not set and the app gives no default.
 	RequirementTypeVariable RequirementType = "variable"
+	// RequirementTypeNotGranted: asked with a sandbox's own token, the
+	// sandbox's owner has the login but has not added it to this sandbox
+	// (its egress grants). The box asks for it (SetupActionRequestGrant).
+	RequirementTypeNotGranted RequirementType = "not_granted"
 )
 
 // RequirementError represents a single missing requirement with actionable info
 type RequirementError struct {
-	Type    RequirementType `json:"type"`    // "secret" | "credential" | "scope"
+	Type    RequirementType `json:"type"`    // "secret" | "credential" | "scope" | "variable" | "not_granted"
 	Key     string          `json:"key"`     // The requirement key that's missing
 	Message string          `json:"message"` // Human-readable error message
 	Action  *SetupAction    `json:"action,omitempty"`
@@ -6853,6 +6945,10 @@ const (
 	// SetupActionAddVariable: set the team's variable RequirementError.Key
 	// (PUT /variables/{key}).
 	SetupActionAddVariable SetupActionType = "add_variable"
+	// SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+	// login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+	// sandbox credentials request <provider>).
+	SetupActionRequestGrant SetupActionType = "request_grant"
 )
 
 // SetupAction provides actionable info for resolving a missing requirement
@@ -7555,6 +7651,9 @@ type SDKTypes struct {
 	_sandboxForkResp    ForkSandboxResponse
 	_sandboxPortReq     SandboxPortRequest
 	_sandboxPortList    SandboxPortList
+	_sandboxGrantsAdd   AddSandboxGrantsRequest
+	_sandboxGrantReq    SandboxGrantRequestBody
+	_sandboxEnv         SandboxEnvResponse
 	_publication        PublicationDTO
 	_egressGrant        EgressGrantDTO
 	_engineUpdateReq    EngineUpdateRequest
@@ -7908,6 +8007,7 @@ type EngineTypes struct {
 	_wsEgressRevoke    WsEgressRevokePayload
 	_wsEgressRevokeAck WsEgressRevokeAckPayload
 	_wsEgressAnswer    WsEgressAnswerPayload
+	_wsEgressGrant     WsEgressGrantPayload
 	// The egress wire (POST /engines/{id}/egress/resolve and /hosts,
 	// INF-1173): the engine imports these rather than typing them again.
 	_egressResolveReq  EgressResolveRequest
@@ -8165,6 +8265,14 @@ type BoundSecret struct {
 	// fetched. Only an engine reporting EngineCapabilityEgressH2 gets a
 	// task with such a key; any other engine ignores the field.
 	H2 bool `json:"h2,omitempty"`
+	// Placeholder is what the sandbox holds for Name in place of the
+	// value: the API's for a managed sandbox's binding
+	// (sandboxplaceholder.For), the same at every start, lookup answer and
+	// egress_grant, and the one each remote_exec's Env and GET
+	// /sandboxes/{id}/env give. Sent only to an engine reporting
+	// EngineCapabilityEgressPlaceholders; empty for a task's, and the
+	// engine makes its own. A binding already in force keeps its own.
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
 // NeedsForms reports whether b is sent in a form only an engine reporting
@@ -9690,6 +9798,7 @@ const (
 	WSEventEgressRevoke            WSEventType = "egress_revoke"
 	WSEventEgressRevokeAck         WSEventType = "egress_revoke_ack"
 	WSEventEgressAnswer            WSEventType = "egress_answer"
+	WSEventEgressGrant             WSEventType = "egress_grant"
 	// WSEventWorkerRelease is API → engine (WsWorkerReleasePayload): end a
 	// sized app worker (INF-1159), evicted or idle past its keep time.
 	WSEventWorkerRelease WSEventType = "worker_release"
@@ -12389,6 +12498,23 @@ const (
 // allow starts the turn, a deny ends the run.
 const InterruptResourceTurn InterruptResourceType = "turn"
 
+// InterruptHold is what a pending interrupt does to the run it was raised
+// in, chosen by whoever raises it (domain.InterruptSubject.Hold).
+type InterruptHold string
+
+const (
+	// InterruptHoldRun, the default: the run waits for the answer. No turn
+	// of the run starts while it is pending, whatever is sent to the chat
+	// meanwhile is queued behind the run, and the interrupt ends with the
+	// run.
+	InterruptHoldRun InterruptHold = "run"
+	// InterruptHoldNone: the run keeps working beside it, and it stays
+	// open when the run ends, for whoever answers it and whichever run
+	// asks next. For a question that is not the run's person's to answer
+	// (a secret send its owner is asked about), or that nobody watches.
+	InterruptHoldNone InterruptHold = "none"
+)
+
 // InterruptReasonWait is a tool call the agent made to wait: the run is
 // paused until the interrupt's deadline, when the expiry sweep settles it
 // (allow), or until a person ends the wait sooner. Its resource is the
@@ -12399,17 +12525,47 @@ const InterruptReasonWait InterruptReason = "wait"
 // owner's logins, on the tool call running there (a remote_exec) when the
 // box first reaches the login's host (INF-1173). Its resource is that call
 // (InterruptResourceToolInvocation), which keeps running: the engine holds
-// the request until the answer, and asks for it again
-// (POST /engines/{id}/egress/resolve). Allow gives the login, deny or no
-// answer in time refuses it for the sandbox. Meta is EgressLoginAskMeta.
+// the request for a while, and asks for the answer again
+// (POST /engines/{id}/egress/resolve); past that the request is refused
+// and the call ends. The question holds its run (InterruptHoldRun): the
+// next turn waits for the answer and starts with it. Allow gives the
+// login, deny refuses it for the sandbox. Meta is EgressLoginAskMeta.
 const InterruptReasonEgressLogin InterruptReason = "egress_login"
+
+// InterruptReasonRunScope asks the person who started an agent run to let
+// it use one of their inference.sh scopes its token does not hold
+// (AgentRunService.GrantScope): the run's tool called this API as the run
+// (the inference provider) and was refused for a scope its agent version
+// declares and its starter did not hand on. Its resource is that tool call
+// (InterruptResourceToolInvocation), which stays in progress while the
+// question holds its run: it is no approval of the call, and nothing that
+// answers one answers it. An allow, the starter's alone and taking a
+// step-up from their browser sign-in (StepUpRunScopeGrant), grants the
+// scope to that run until it ends and sends the call again; a deny, or
+// nobody answering, fails the call, and the run does not ask for that
+// scope again. Meta is RunScopeAskMeta.
+const InterruptReasonRunScope InterruptReason = "run_scope"
 
 // InterruptResourceSecretSend is a request to send a secret to a host its
 // owner has not approved (INF-1404). Its ResourceID is "<secret ref>|<host>",
 // one pending per pair; its reason is InterruptReasonEgressLogin and its
 // meta an EgressLoginAskMeta naming the Secret and the Approver. It may
-// have no run and no chat (run_id, chat_id "").
+// have no run and no chat (run_id, chat_id ""), and holds no run
+// (InterruptHoldNone): it is its owner's question, open for every run
+// that sends the secret there.
 const InterruptResourceSecretSend InterruptResourceType = "secret_send"
+
+// InterruptResourceSandboxLogin asks a sandbox's owner whether its box
+// gets one of their logins, when no agent's call runs there to ask on (a
+// sandbox made with belt or an SDK): on first use of a login its
+// credentials list as ask, or when the box asks for one
+// (POST /sandboxes/{id}/grants/requests). Its ResourceID is
+// "<sandbox id>|<provider>" (SandboxLoginResourceID), one pending per
+// pair; its reason is InterruptReasonEgressLogin, its meta an
+// EgressLoginAskMeta naming the owner as Approver. It has no run and no
+// chat: the owner is notified and emailed. Allow gives the login to the
+// sandbox, deny declines it for the sandbox's life.
+const InterruptResourceSandboxLogin InterruptResourceType = "sandbox_login"
 
 // InterruptReasonSubagent is a run's reason, never an interrupt's: the run
 // waits on a question one of its sub-agents' runs asked, shown on its chat
@@ -12936,7 +13092,7 @@ type StepUpAction string
 // Valid reports whether a is a step-up action.
 func (a StepUpAction) Valid() bool {
 	switch a {
-	case StepUpExport, StepUpDelete, StepUpFactorEnroll, StepUpFactorChange, StepUpDeviceApprove, StepUpAdminElevationApprove, StepUpOAuthApprove, StepUpAPIKeyCreate, StepUpSecretReveal, StepUpAdminSession, StepUpAdminSensitive, StepUpTeamMemberChange, StepUpTeamSSOChange:
+	case StepUpExport, StepUpDelete, StepUpFactorEnroll, StepUpFactorChange, StepUpDeviceApprove, StepUpAdminElevationApprove, StepUpOAuthApprove, StepUpAPIKeyCreate, StepUpSecretReveal, StepUpAdminSession, StepUpAdminSensitive, StepUpTeamMemberChange, StepUpTeamSSOChange, StepUpRunScopeGrant:
 		return true
 	}
 	return false
@@ -12956,6 +13112,8 @@ func (a StepUpAction) Warning() string {
 		return "this code connects an app to your account. only enter it if you are connecting the app yourself."
 	case StepUpTeamMemberChange:
 		return "this code lets someone add a person to your team or change their role. only enter it if you are doing that yourself."
+	case StepUpRunScopeGrant:
+		return "this code lets an agent that is running use more of your account. only enter it if you pressed allow on its request yourself."
 	}
 	return ""
 }
@@ -12989,6 +13147,8 @@ func (a StepUpAction) Label() string {
 		return "add someone to a team or change their role"
 	case StepUpTeamSSOChange:
 		return "change a team's single sign-on"
+	case StepUpRunScopeGrant:
+		return "let a running agent use more of your access"
 	}
 	return ""
 }
@@ -13034,6 +13194,10 @@ const (
 	StepUpTeamMemberChange StepUpAction = "team_member_change"
 	// StepUpTeamSSOChange: change who can enter a team through SSO.
 	StepUpTeamSSOChange StepUpAction = "team_sso_change"
+	// StepUpRunScopeGrant: let an agent run the person started use one of
+	// their scopes it was not started with, until it ends (target:
+	// run|scope).
+	StepUpRunScopeGrant StepUpAction = "run_scope_grant"
 )
 
 // TeamMemberAddOutcome is what adding an existing account to a team by email
@@ -13291,6 +13455,10 @@ const (
 	CredentialProviderDiscord    CredentialProvider = "discord"
 	CredentialProviderGCP        CredentialProvider = "gcp"
 	CredentialProviderReddit     CredentialProvider = "reddit"
+	// CredentialProviderInference is this API itself: nobody connects it
+	// and nothing is stored for it. An agent's call tool that names it
+	// calls the API as the run it is called in (authmethod.RunLogin).
+	CredentialProviderInference CredentialProvider = "inference"
 )
 
 // CredentialType describes the credential category.
