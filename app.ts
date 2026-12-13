@@ -519,10 +519,12 @@ export interface AuthMethodAppKey {
 }
 /**
  * AuthMethodLookup is a call made after the token exchange, with the new
- * access token as bearer; its decoded response becomes a document root of
- * its name for the identity, metadata and later lookups ({user.email},
- * {resources.0.id}). userinfo_url is shorthand for the lookup named user.
- * URL, body and headers are templates.
+ * access token where Token says; its decoded response becomes a document
+ * root of its name for the identity, metadata and later lookups
+ * ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+ * lookup named user. URL, body and headers are templates that never read
+ * the token: code puts it on the call as Token says, and sends the call
+ * only to a host the method's token is sent to.
  */
 export interface AuthMethodLookup {
   name: string;
@@ -535,7 +537,23 @@ export interface AuthMethodLookup {
   body?: string;
   content_type?: string;
   headers?: { [key: string]: string};
+  /**
+   * Token is how the call carries the access token. Empty = bearer.
+   */
+  token?: AuthMethodLookupToken;
 }
+/**
+ * AuthMethodLookupToken is how a lookup's call carries the access token.
+ */
+export type AuthMethodLookupToken = "bearer" | "bare" | "oauth" | "path";
+export const AuthMethodLookupTokenBearer: AuthMethodLookupToken = "bearer";
+export const AuthMethodLookupTokenBare: AuthMethodLookupToken = "bare";
+export const AuthMethodLookupTokenOAuth: AuthMethodLookupToken = "oauth";
+/**
+ * AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+ * path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+ */
+export const AuthMethodLookupTokenPath: AuthMethodLookupToken = "path";
 /**
  * AuthMethodBot is the provider's bot user, installed by the sign-in into
  * the workspace the person signs in to (Slack's bot scopes on the same
@@ -832,6 +850,16 @@ export interface AuthMethod {
    */
   token_response_hook?: string;
   refresh?: AuthMethodRefresh;
+  /**
+   * RefreshNarrows says a refresh naming some of a login's scopes answers
+   * a token for those alone (RFC 6749 §6), and the refresh token stays
+   * good when used: a run that needs fewer scopes than its login holds is
+   * handed such a token (authmethod.Narrower). Google. Not Entra, whose
+   * token holds every scope consented for its resource whatever the
+   * refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+   * a refresh.
+   */
+  refresh_narrows?: boolean;
   revoke?: AuthMethodRevoke;
   /**
    * UserInfoURL is fetched with the new access token; the response is the

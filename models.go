@@ -2924,9 +2924,8 @@ type BountyProgramDTO struct {
 	// once a card is on file.
 	RequiresPaymentMethod bool `json:"requires_payment_method"`
 	// RequiresReview holds each claim for staff approval: the claim is
-	// recorded as pending and pays only once approved. Claims with "text"
-	// or "none" proof are always reviewed, whatever this says, because
-	// nothing about the proof can be checked.
+	// recorded as pending and pays only once approved. Off, every claim
+	// pays at once, including "text" and "none" proof that nothing checks.
 	RequiresReview  bool       `json:"requires_review"`
 	Status          string     `json:"status"`
 	NoticeText      string     `json:"notice_text"`
@@ -3012,6 +3011,12 @@ type ChatSettingsRequest struct {
 	// Infra is where the tasks the agent's app tools run in this chat go:
 	// cloud, private or private_first.
 	Infra *Infra `json:"infra,omitempty"`
+}
+
+// ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+// A null or absent ProjectID takes the chat out of its project.
+type ChatProjectRequest struct {
+	ProjectID *string `json:"project_id"`
 }
 
 // ChatSettingsDTO is what POST /chats/{id}/settings answers with: the chat's
@@ -3357,6 +3362,11 @@ type CompanyTreeDTO struct {
 	Company       CompanyDTO        `json:"company"`
 	AuthProviders []AuthProviderDTO `json:"auth_providers"`
 	Credentials   []CredentialDTO   `json:"credentials"`
+	// DefaultApps is, by provider slug, the id of the platform's OAuth app
+	// a workspace without its own connects through (PUT
+	// /admin/credentials/{provider}/apps/{app}/default sets it). A provider
+	// with none is absent.
+	DefaultApps map[string]string `json:"default_apps,omitempty"`
 }
 
 // --------------------
@@ -3687,6 +3697,11 @@ type SecretFieldConfig struct {
 	// verified by the provider and kept on the login's row, its one copy;
 	// never saved as a secret. A login field is plain.
 	Login bool `json:"login,omitempty"`
+	// LoginOnly: a login field that is the login's alone (a workload
+	// identity pool's id): kept on its row to mint with, given to no run.
+	// A login field without it reaches every run the login serves, under
+	// its key, as configuration.
+	LoginOnly bool `json:"login_only,omitempty"`
 	// Pattern is the method field's pattern (shared.SecretField.Pattern).
 	Pattern string `json:"pattern,omitempty"`
 }
@@ -4876,16 +4891,6 @@ type ExecRunDTO struct {
 	// OutputTruncated: the run printed more than its output budget, and the
 	// chunks past it were not kept.
 	OutputTruncated bool `json:"output_truncated"`
-}
-
-// ExecRunWaitDTO is a dispatch that waited for its run (POST
-// /remotes/{id}/execs?wait=N): the run as it was when it ended or the wait
-// ran out (a status that is not terminal: it is still going), with the last
-// MiB of each stream. The whole output is at GET /execs/{id}/output.
-type ExecRunWaitDTO struct {
-	Run    *ExecRunDTO `json:"run"`
-	Stdout string      `json:"stdout"`
-	Stderr string      `json:"stderr"`
 }
 
 // ExecRunOutputDTO is one sequenced chunk of a run's output.
@@ -7347,13 +7352,18 @@ type SandboxFileExportRequest struct {
 	Path string `json:"path"`
 }
 
-// SandboxFileTransferDTO answers an import or an export: the path on the
-// box, the platform file on the other side (its size is the file's), and,
-// for an export, a short-lived URL that downloads it.
+// SandboxFileTransferDTO answers an import or an export as soon as it is
+// started: the path on the box, the platform file on the other side (its
+// size is the file's), for an export a short-lived URL that downloads it,
+// and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+// transfer is done when it has exited 0; any other end failed, with the
+// reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+// (an empty file's export), done already.
 type SandboxFileTransferDTO struct {
-	Path        string   `json:"path"`
-	File        *FileDTO `json:"file,omitempty"`
-	DownloadURL string   `json:"download_url,omitempty"`
+	Path        string      `json:"path"`
+	File        *FileDTO    `json:"file,omitempty"`
+	DownloadURL string      `json:"download_url,omitempty"`
+	Run         *ExecRunDTO `json:"run,omitempty"`
 }
 
 // SandboxRange is what a sandbox may ask for of one size: the default
@@ -7691,6 +7701,7 @@ type SDKTypes struct {
 	_chatDTO            ChatDTO
 	_chatSettings       ChatSettingsRequest
 	_chatSettingsDTO    ChatSettingsDTO
+	_chatProject        ChatProjectRequest
 	_chatStrictnessDTO  ChatStrictnessDTO
 	_chatAgentDTO       ChatAgentDTO
 	_chatMsg            ChatMessageDTO
@@ -7758,6 +7769,7 @@ type SDKTypes struct {
 	_adminElevationDrop AdminElevationDropResponse
 	// Teams
 	_me               MeResponse // GET /me: current user and team
+	_pinsOrder        PinsOrderRequest
 	_teamCreate       TeamCreateRequest
 	_teamSetup        TeamSetupRequest
 	_teamMemberDTO    TeamMemberDTO
@@ -8139,7 +8151,6 @@ type ExecRunTypes struct {
 	_execRun    ExecRunDTO
 	_execOutput ExecRunOutputDTO
 	_execCreate ExecRunCreateRequest
-	_execWait   ExecRunWaitDTO
 	_execStatus ExecRunStatus
 	_execStream ExecStream
 	_execReqBy  ExecRequestedBy
@@ -9295,6 +9306,12 @@ type TeamRelationDTO struct {
 	Username       string    `json:"username"`
 	AvatarURL      string    `json:"avatar_url"`
 	SetupCompleted bool      `json:"setup_completed"`
+}
+
+// PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+// order: it reorders, and pins or unpins in bulk.
+type PinsOrderRequest struct {
+	IDs []string `json:"ids"`
 }
 
 // --------------------
@@ -11169,10 +11186,12 @@ type AuthMethodAppKey struct {
 }
 
 // AuthMethodLookup is a call made after the token exchange, with the new
-// access token as bearer; its decoded response becomes a document root of
-// its name for the identity, metadata and later lookups ({user.email},
-// {resources.0.id}). userinfo_url is shorthand for the lookup named user.
-// URL, body and headers are templates.
+// access token where Token says; its decoded response becomes a document
+// root of its name for the identity, metadata and later lookups
+// ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+// lookup named user. URL, body and headers are templates that never read
+// the token: code puts it on the call as Token says, and sends the call
+// only to a host the method's token is sent to.
 type AuthMethodLookup struct {
 	Name   string `json:"name"`
 	URL    string `json:"url"`
@@ -11182,7 +11201,21 @@ type AuthMethodLookup struct {
 	Body        string            `json:"body,omitempty"`
 	ContentType string            `json:"content_type,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
+	// Token is how the call carries the access token. Empty = bearer.
+	Token AuthMethodLookupToken `json:"token,omitempty"`
 }
+
+// AuthMethodLookupToken is how a lookup's call carries the access token.
+type AuthMethodLookupToken string
+
+const (
+	AuthMethodLookupTokenBearer AuthMethodLookupToken = "bearer"
+	AuthMethodLookupTokenBare   AuthMethodLookupToken = "bare"
+	AuthMethodLookupTokenOAuth  AuthMethodLookupToken = "oauth"
+	// AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+	// path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+	AuthMethodLookupTokenPath AuthMethodLookupToken = "path"
+)
 
 // AuthMethodBot is the provider's bot user, installed by the sign-in into
 // the workspace the person signs in to (Slack's bot scopes on the same
@@ -11411,7 +11444,15 @@ type AuthMethod struct {
 	// not the RFC 6749 shape (Slack's nested authed_user). Empty = standard.
 	TokenResponseHook string            `json:"token_response_hook,omitempty" yaml:"token_response_hook,omitempty"`
 	Refresh           AuthMethodRefresh `json:"refresh,omitempty" yaml:"refresh,omitempty"`
-	Revoke            *AuthMethodRevoke `json:"revoke,omitempty" yaml:"revoke,omitempty"`
+	// RefreshNarrows says a refresh naming some of a login's scopes answers
+	// a token for those alone (RFC 6749 §6), and the refresh token stays
+	// good when used: a run that needs fewer scopes than its login holds is
+	// handed such a token (authmethod.Narrower). Google. Not Entra, whose
+	// token holds every scope consented for its resource whatever the
+	// refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+	// a refresh.
+	RefreshNarrows bool              `json:"refresh_narrows,omitempty" yaml:"refresh_narrows,omitempty"`
+	Revoke         *AuthMethodRevoke `json:"revoke,omitempty" yaml:"revoke,omitempty"`
 	// UserInfoURL is fetched with the new access token; the response is the
 	// identity document (user.*). UserInfoURLPath instead reads that URL
 	// from a path within the token response (Salesforce's "id"). Lookups

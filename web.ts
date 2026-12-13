@@ -14,7 +14,7 @@ export type CreateCommentRequest = CommentCreateRequest;
 
 /**
  * ACLConditionsDTO limits an ACL entry (models.ACLConditions). Every
- * condition must hold; an empty list limits nothing.
+ * condition must hold.
  */
 export interface ACLConditionsDTO {
   /**
@@ -22,7 +22,9 @@ export interface ACLConditionsDTO {
    */
   reviewed: boolean;
   /**
-   * Apps, when non-empty, are the only apps admitted.
+   * Apps are the other publishers' apps also admitted. The platform's
+   * own apps are always admitted; another publisher's app only by being
+   * listed.
    */
   apps: ACLAppDTO[];
 }
@@ -3983,9 +3985,8 @@ export interface BountyProgramDTO extends BaseModelDTO, PermissionModelDTO {
   requires_payment_method: boolean;
   /**
    * RequiresReview holds each claim for staff approval: the claim is
-   * recorded as pending and pays only once approved. Claims with "text"
-   * or "none" proof are always reviewed, whatever this says, because
-   * nothing about the proof can be checked.
+   * recorded as pending and pays only once approved. Off, every claim
+   * pays at once, including "text" and "none" proof that nothing checks.
    */
   requires_review: boolean;
   status: string;
@@ -4125,6 +4126,13 @@ export interface ChatSettingsRequest {
    * cloud, private or private_first.
    */
   infra?: Infra;
+}
+/**
+ * ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+ * A null or absent ProjectID takes the chat out of its project.
+ */
+export interface ChatProjectRequest {
+  project_id?: string;
 }
 /**
  * ChatSettingsDTO is what POST /chats/{id}/settings answers with: the chat's
@@ -4885,6 +4893,13 @@ export interface CompanyTreeDTO {
   company: CompanyDTO;
   auth_providers: AuthProviderDTO[];
   credentials: CredentialDTO[];
+  /**
+   * DefaultApps is, by provider slug, the id of the platform's OAuth app
+   * a workspace without its own connects through (PUT
+   * /admin/credentials/{provider}/apps/{app}/default sets it). A provider
+   * with none is absent.
+   */
+  default_apps?: { [key: string]: string};
 }
 /**
  * ConnectTokens are tokens a provider minted while connecting, for grants
@@ -5374,6 +5389,13 @@ export interface SecretFieldConfig {
    * never saved as a secret. A login field is plain.
    */
   login?: boolean;
+  /**
+   * LoginOnly: a login field that is the login's alone (a workload
+   * identity pool's id): kept on its row to mint with, given to no run.
+   * A login field without it reaches every run the login serves, under
+   * its key, as configuration.
+   */
+  login_only?: boolean;
   /**
    * Pattern is the method field's pattern (shared.SecretField.Pattern).
    */
@@ -6843,17 +6865,6 @@ export interface ExecRunDTO extends BaseModelDTO, PermissionModelDTO {
    * chunks past it were not kept.
    */
   output_truncated: boolean;
-}
-/**
- * ExecRunWaitDTO is a dispatch that waited for its run (POST
- * /remotes/{id}/execs?wait=N): the run as it was when it ended or the wait
- * ran out (a status that is not terminal: it is still going), with the last
- * MiB of each stream. The whole output is at GET /execs/{id}/output.
- */
-export interface ExecRunWaitDTO {
-  run?: ExecRunDTO;
-  stdout: string;
-  stderr: string;
 }
 /**
  * ExecRunOutputDTO is one sequenced chunk of a run's output.
@@ -10230,14 +10241,19 @@ export interface SandboxFileExportRequest {
   path: string;
 }
 /**
- * SandboxFileTransferDTO answers an import or an export: the path on the
- * box, the platform file on the other side (its size is the file's), and,
- * for an export, a short-lived URL that downloads it.
+ * SandboxFileTransferDTO answers an import or an export as soon as it is
+ * started: the path on the box, the platform file on the other side (its
+ * size is the file's), for an export a short-lived URL that downloads it,
+ * and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+ * transfer is done when it has exited 0; any other end failed, with the
+ * reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+ * (an empty file's export), done already.
  */
 export interface SandboxFileTransferDTO {
   path: string;
   file?: FileDTO;
   download_url?: string;
+  run?: ExecRunDTO;
 }
 /**
  * SandboxRange is what a sandbox may ask for of one size: the default
@@ -12781,6 +12797,13 @@ export interface TeamRelationDTO {
   username: string;
   avatar_url: string;
   setup_completed: boolean;
+}
+/**
+ * PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+ * order: it reorders, and pins or unpins in bulk.
+ */
+export interface PinsOrderRequest {
+  ids: string[];
 }
 /**
  * TeamInviteDTO is the public representation of an invite
@@ -15572,10 +15595,12 @@ export interface AuthMethodAppKey {
 }
 /**
  * AuthMethodLookup is a call made after the token exchange, with the new
- * access token as bearer; its decoded response becomes a document root of
- * its name for the identity, metadata and later lookups ({user.email},
- * {resources.0.id}). userinfo_url is shorthand for the lookup named user.
- * URL, body and headers are templates.
+ * access token where Token says; its decoded response becomes a document
+ * root of its name for the identity, metadata and later lookups
+ * ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+ * lookup named user. URL, body and headers are templates that never read
+ * the token: code puts it on the call as Token says, and sends the call
+ * only to a host the method's token is sent to.
  */
 export interface AuthMethodLookup {
   name: string;
@@ -15588,7 +15613,23 @@ export interface AuthMethodLookup {
   body?: string;
   content_type?: string;
   headers?: { [key: string]: string};
+  /**
+   * Token is how the call carries the access token. Empty = bearer.
+   */
+  token?: AuthMethodLookupToken;
 }
+/**
+ * AuthMethodLookupToken is how a lookup's call carries the access token.
+ */
+export type AuthMethodLookupToken = "bearer" | "bare" | "oauth" | "path";
+export const AuthMethodLookupTokenBearer: AuthMethodLookupToken = "bearer";
+export const AuthMethodLookupTokenBare: AuthMethodLookupToken = "bare";
+export const AuthMethodLookupTokenOAuth: AuthMethodLookupToken = "oauth";
+/**
+ * AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+ * path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+ */
+export const AuthMethodLookupTokenPath: AuthMethodLookupToken = "path";
 /**
  * AuthMethodBot is the provider's bot user, installed by the sign-in into
  * the workspace the person signs in to (Slack's bot scopes on the same
@@ -15885,6 +15926,16 @@ export interface AuthMethod {
    */
   token_response_hook?: string;
   refresh?: AuthMethodRefresh;
+  /**
+   * RefreshNarrows says a refresh naming some of a login's scopes answers
+   * a token for those alone (RFC 6749 §6), and the refresh token stays
+   * good when used: a run that needs fewer scopes than its login holds is
+   * handed such a token (authmethod.Narrower). Google. Not Entra, whose
+   * token holds every scope consented for its resource whatever the
+   * refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+   * a refresh.
+   */
+  refresh_narrows?: boolean;
   revoke?: AuthMethodRevoke;
   /**
    * UserInfoURL is fetched with the new access token; the response is the

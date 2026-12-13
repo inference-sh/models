@@ -5524,9 +5524,8 @@ public struct BountyProgramDTO: Codable, Sendable {
     /// once a card is on file.
     public var requiresPaymentMethod: Bool
     /// RequiresReview holds each claim for staff approval: the claim is
-    /// recorded as pending and pays only once approved. Claims with "text"
-    /// or "none" proof are always reviewed, whatever this says, because
-    /// nothing about the proof can be checked.
+    /// recorded as pending and pays only once approved. Off, every claim
+    /// pays at once, including "text" and "none" proof that nothing checks.
     public var requiresReview: Bool
     public var status: String
     public var noticeText: String
@@ -5831,6 +5830,22 @@ public struct ChatSettingsRequest: Codable, Sendable {
         case forgetMemory = "forget_memory"
         case strictness = "strictness"
         case infra = "infra"
+    }
+}
+
+/// ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+/// A null or absent ProjectID takes the chat out of its project.
+public struct ChatProjectRequest: Codable, Sendable {
+    public var projectId: String?
+
+    public init(
+        projectId: String? = nil
+    ) {
+        self.projectId = projectId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case projectId = "project_id"
     }
 }
 
@@ -7344,6 +7359,11 @@ public struct SecretFieldConfig: Codable, Sendable {
     /// verified by the provider and kept on the login's row, its one copy;
     /// never saved as a secret. A login field is plain.
     public var login: Bool?
+    /// LoginOnly: a login field that is the login's alone (a workload
+    /// identity pool's id): kept on its row to mint with, given to no run.
+    /// A login field without it reaches every run the login serves, under
+    /// its key, as configuration.
+    public var loginOnly: Bool?
     /// Pattern is the method field's pattern (shared.SecretField.Pattern).
     public var pattern: String?
 
@@ -7355,6 +7375,7 @@ public struct SecretFieldConfig: Codable, Sendable {
         optional: Bool = false,
         plain: Bool? = nil,
         login: Bool? = nil,
+        loginOnly: Bool? = nil,
         pattern: String? = nil
     ) {
         self.key = key
@@ -7364,6 +7385,7 @@ public struct SecretFieldConfig: Codable, Sendable {
         self.optional = optional
         self.plain = plain
         self.login = login
+        self.loginOnly = loginOnly
         self.pattern = pattern
     }
 
@@ -7375,6 +7397,7 @@ public struct SecretFieldConfig: Codable, Sendable {
         case optional = "optional"
         case plain = "plain"
         case login = "login"
+        case loginOnly = "login_only"
         case pattern = "pattern"
     }
 }
@@ -9422,6 +9445,134 @@ public struct PublishQuarantinedMeta: Codable, Sendable {
         case visibility = "visibility"
         case reason = "reason"
         case until = "until"
+    }
+}
+
+/// ExecRunDTO is the API response for one command executed on a host. Output is
+/// not here — it is read separately as ExecRunOutput events from LastSeq.
+public struct ExecRunDTO: Codable, Sendable {
+    public var id: String
+    public var shortId: String
+    public var createdAt: String
+    public var updatedAt: String
+    public var deletedAt: String?
+    public var userId: String
+    @Indirect public var user: UserRelationDTO?
+    public var teamId: String
+    @Indirect public var team: TeamRelationDTO?
+    public var visibility: Visibility
+    public var remoteId: String
+    public var command: String
+    public var args: [String]?
+    public var cwd: String
+    /// Env names the variables the run was given (NAME, without =value).
+    /// Their values are never returned.
+    public var env: [String]?
+    public var pty: Bool
+    public var timeoutMs: Int
+    public var status: ExecRunStatus
+    public var exitCode: Int?
+    public var error: String?
+    public var timedOut: Bool
+    public var startedAt: String?
+    public var endedAt: String?
+    public var durationMs: Int?
+    public var requestedBy: ExecRequestedBy
+    public var agentRunId: String?
+    public var lastSeq: Int
+    /// OutputTruncated: the run printed more than its output budget, and the
+    /// chunks past it were not kept.
+    public var outputTruncated: Bool
+
+    public init(
+        id: String = "",
+        shortId: String = "",
+        createdAt: String = "",
+        updatedAt: String = "",
+        deletedAt: String? = nil,
+        userId: String = "",
+        user: UserRelationDTO? = nil,
+        teamId: String = "",
+        team: TeamRelationDTO? = nil,
+        visibility: Visibility,
+        remoteId: String = "",
+        command: String = "",
+        args: [String]? = nil,
+        cwd: String = "",
+        env: [String]? = nil,
+        pty: Bool = false,
+        timeoutMs: Int = 0,
+        status: ExecRunStatus,
+        exitCode: Int? = nil,
+        error: String? = nil,
+        timedOut: Bool = false,
+        startedAt: String? = nil,
+        endedAt: String? = nil,
+        durationMs: Int? = nil,
+        requestedBy: ExecRequestedBy,
+        agentRunId: String? = nil,
+        lastSeq: Int = 0,
+        outputTruncated: Bool = false
+    ) {
+        self.id = id
+        self.shortId = shortId
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.userId = userId
+        self.user = user
+        self.teamId = teamId
+        self.team = team
+        self.visibility = visibility
+        self.remoteId = remoteId
+        self.command = command
+        self.args = args
+        self.cwd = cwd
+        self.env = env
+        self.pty = pty
+        self.timeoutMs = timeoutMs
+        self.status = status
+        self.exitCode = exitCode
+        self.error = error
+        self.timedOut = timedOut
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.durationMs = durationMs
+        self.requestedBy = requestedBy
+        self.agentRunId = agentRunId
+        self.lastSeq = lastSeq
+        self.outputTruncated = outputTruncated
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case shortId = "short_id"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+        case userId = "user_id"
+        case user = "user"
+        case teamId = "team_id"
+        case team = "team"
+        case visibility = "visibility"
+        case remoteId = "remote_id"
+        case command = "command"
+        case args = "args"
+        case cwd = "cwd"
+        case env = "env"
+        case pty = "pty"
+        case timeoutMs = "timeout_ms"
+        case status = "status"
+        case exitCode = "exit_code"
+        case error = "error"
+        case timedOut = "timed_out"
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+        case durationMs = "duration_ms"
+        case requestedBy = "requested_by"
+        case agentRunId = "agent_run_id"
+        case lastSeq = "last_seq"
+        case outputTruncated = "output_truncated"
     }
 }
 
@@ -15354,28 +15505,36 @@ public struct SandboxFileExportRequest: Codable, Sendable {
     }
 }
 
-/// SandboxFileTransferDTO answers an import or an export: the path on the
-/// box, the platform file on the other side (its size is the file's), and,
-/// for an export, a short-lived URL that downloads it.
+/// SandboxFileTransferDTO answers an import or an export as soon as it is
+/// started: the path on the box, the platform file on the other side (its
+/// size is the file's), for an export a short-lived URL that downloads it,
+/// and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+/// transfer is done when it has exited 0; any other end failed, with the
+/// reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+/// (an empty file's export), done already.
 public struct SandboxFileTransferDTO: Codable, Sendable {
     public var path: String
     @Indirect public var file: FileDTO?
     public var downloadUrl: String?
+    @Indirect public var run: ExecRunDTO?
 
     public init(
         path: String = "",
         file: FileDTO? = nil,
-        downloadUrl: String? = nil
+        downloadUrl: String? = nil,
+        run: ExecRunDTO? = nil
     ) {
         self.path = path
         self.file = file
         self.downloadUrl = downloadUrl
+        self.run = run
     }
 
     enum CodingKeys: String, CodingKey {
         case path = "path"
         case file = "file"
         case downloadUrl = "download_url"
+        case run = "run"
     }
 }
 
@@ -17419,6 +17578,22 @@ public struct TeamRelationDTO: Codable, Sendable {
     }
 }
 
+/// PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+/// order: it reorders, and pins or unpins in bulk.
+public struct PinsOrderRequest: Codable, Sendable {
+    public var ids: [String]?
+
+    public init(
+        ids: [String]? = nil
+    ) {
+        self.ids = ids
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ids = "ids"
+    }
+}
+
 /// TeamInviteDTO is the public representation of an invite
 public struct TeamInviteDTO: Codable, Sendable {
     public var id: String
@@ -19455,10 +19630,12 @@ public struct AuthMethodAppKey: Codable, Sendable {
 }
 
 /// AuthMethodLookup is a call made after the token exchange, with the new
-/// access token as bearer; its decoded response becomes a document root of
-/// its name for the identity, metadata and later lookups ({user.email},
-/// {resources.0.id}). userinfo_url is shorthand for the lookup named user.
-/// URL, body and headers are templates.
+/// access token where Token says; its decoded response becomes a document
+/// root of its name for the identity, metadata and later lookups
+/// ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+/// lookup named user. URL, body and headers are templates that never read
+/// the token: code puts it on the call as Token says, and sends the call
+/// only to a host the method's token is sent to.
 public struct AuthMethodLookup: Codable, Sendable {
     public var name: String
     public var url: String
@@ -19469,6 +19646,8 @@ public struct AuthMethodLookup: Codable, Sendable {
     public var body: String?
     public var contentType: String?
     public var headers: [String: String]?
+    /// Token is how the call carries the access token. Empty = bearer.
+    public var token: AuthMethodLookupToken?
 
     public init(
         name: String = "",
@@ -19476,7 +19655,8 @@ public struct AuthMethodLookup: Codable, Sendable {
         method: String? = nil,
         body: String? = nil,
         contentType: String? = nil,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        token: AuthMethodLookupToken? = nil
     ) {
         self.name = name
         self.url = url
@@ -19484,6 +19664,7 @@ public struct AuthMethodLookup: Codable, Sendable {
         self.body = body
         self.contentType = contentType
         self.headers = headers
+        self.token = token
     }
 
     enum CodingKeys: String, CodingKey {
@@ -19493,7 +19674,21 @@ public struct AuthMethodLookup: Codable, Sendable {
         case body = "body"
         case contentType = "content_type"
         case headers = "headers"
+        case token = "token"
     }
+}
+
+/// AuthMethodLookupToken is how a lookup's call carries the access token.
+public struct AuthMethodLookupToken: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let bearer = AuthMethodLookupToken(rawValue: "bearer")
+    public static let bare = AuthMethodLookupToken(rawValue: "bare")
+    public static let oAuth = AuthMethodLookupToken(rawValue: "oauth")
+    /// AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+    /// path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+    public static let path = AuthMethodLookupToken(rawValue: "path")
 }
 
 /// AuthMethodBot is the provider's bot user, installed by the sign-in into
@@ -19778,6 +19973,14 @@ public struct AuthMethod: Codable, Sendable {
     /// not the RFC 6749 shape (Slack's nested authed_user). Empty = standard.
     public var tokenResponseHook: String?
     public var refresh: AuthMethodRefresh?
+    /// RefreshNarrows says a refresh naming some of a login's scopes answers
+    /// a token for those alone (RFC 6749 §6), and the refresh token stays
+    /// good when used: a run that needs fewer scopes than its login holds is
+    /// handed such a token (authmethod.Narrower). Google. Not Entra, whose
+    /// token holds every scope consented for its resource whatever the
+    /// refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+    /// a refresh.
+    public var refreshNarrows: Bool?
     @Indirect public var revoke: AuthMethodRevoke?
     /// UserInfoURL is fetched with the new access token; the response is the
     /// identity document (user.*). UserInfoURLPath instead reads that URL
@@ -19860,6 +20063,7 @@ public struct AuthMethod: Codable, Sendable {
         headers: [String: String]? = nil,
         tokenResponseHook: String? = nil,
         refresh: AuthMethodRefresh? = nil,
+        refreshNarrows: Bool? = nil,
         revoke: AuthMethodRevoke? = nil,
         userinfoUrl: String? = nil,
         userinfoUrlPath: String? = nil,
@@ -19919,6 +20123,7 @@ public struct AuthMethod: Codable, Sendable {
         self.headers = headers
         self.tokenResponseHook = tokenResponseHook
         self.refresh = refresh
+        self.refreshNarrows = refreshNarrows
         self.revoke = revoke
         self.userinfoUrl = userinfoUrl
         self.userinfoUrlPath = userinfoUrlPath
@@ -19980,6 +20185,7 @@ public struct AuthMethod: Codable, Sendable {
         case headers = "headers"
         case tokenResponseHook = "token_response_hook"
         case refresh = "refresh"
+        case refreshNarrows = "refresh_narrows"
         case revoke = "revoke"
         case userinfoUrl = "userinfo_url"
         case userinfoUrlPath = "userinfo_url_path"
@@ -20961,6 +21167,36 @@ public struct WorkerKind: RawRepresentable, Codable, Hashable, Sendable {
 
     public static let slot = WorkerKind(rawValue: "")
     public static let app = WorkerKind(rawValue: "app")
+}
+
+/// ExecRunStatus is the lifecycle of one command executed on a host (a remote,
+/// or later any compute we own). It follows the process-handle shape of INF-832:
+/// a run is started, streams output as events, and ends — cleanly (exited), by
+/// signal (killed), or was never allowed to run (denied by the host's policy).
+public struct ExecRunStatus: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// ExecRunStatusQueued: created and waiting for one of its remote's
+    /// running slots (execrun.MaxRunning).
+    public static let queued = ExecRunStatus(rawValue: "queued")
+    public static let pending = ExecRunStatus(rawValue: "pending")
+    public static let running = ExecRunStatus(rawValue: "running")
+    public static let exited = ExecRunStatus(rawValue: "exited")
+    public static let killed = ExecRunStatus(rawValue: "killed")
+    public static let denied = ExecRunStatus(rawValue: "denied")
+}
+
+/// ExecRequestedBy records who asked for a run, because the audit answer — what
+/// ran on that machine, at whose request — depends on it. INF-832 requires both
+/// callers meet the same policy wall; this is how the trail tells them apart.
+public struct ExecRequestedBy: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let loop = ExecRequestedBy(rawValue: "loop")
+    public static let agent = ExecRequestedBy(rawValue: "agent")
+    public static let user = ExecRequestedBy(rawValue: "user")
 }
 
 public struct FlowRunStatus: RawRepresentable, Codable, Hashable, Sendable {
