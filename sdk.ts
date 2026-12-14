@@ -24,9 +24,11 @@ export interface InternalToolsConfig {
   knowledge?: boolean;
   wait?: boolean;
   /**
-   * Jobs lets the agent start sub-agents as background jobs (the
-   * background argument of its agent tools) and gives it job_list and
-   * job_stop. Opt-in.
+   * Jobs lets the agent start a sub-agent, an app run or a remote_exec
+   * command as a background job (the background argument of its agent
+   * tools, app tools and remote_exec) and gives it job_list, job_output,
+   * job_message and job_stop. Only in a chat a person started in the
+   * app, for its top-level agent. Opt-in.
    */
   jobs?: boolean;
   /**
@@ -6804,6 +6806,12 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
    * or empty: nothing beyond the remote.
    */
   api_scopes?: Scope[];
+  /**
+   * ImageManifest is what its box's image says it is (OS, user, sudo,
+   * tools and versions, what it leaves out), as the engine read it from
+   * the image; absent until a box of it has run on an engine that sends it.
+   */
+  image_manifest?: any;
 }
 /**
  * SandboxFileKind is what a path on a sandbox is.
@@ -9889,10 +9897,11 @@ export const GraphNodeStatusBlocked: GraphNodeStatus = "blocked";
 /**
  * ResourceType identifies what kind of resource a graph node represents.
  */
-export type ResourceType = "knowledge" | "app" | "agent";
+export type ResourceType = "knowledge" | "app" | "agent" | "artifact";
 export const ResourceTypeKnowledge: ResourceType = "knowledge";
 export const ResourceTypeApp: ResourceType = "app";
 export const ResourceTypeAgent: ResourceType = "agent";
+export const ResourceTypeArtifact: ResourceType = "artifact";
 /**
  * GraphEdgeType defines the type of edge relationship
  */
@@ -9907,7 +9916,8 @@ export type GraphEdgeType =
   | "references"
   | "supersedes"
   | "input"
-  | "output";
+  | "output"
+  | "runs_on";
 export const GraphEdgeTypeDependency: GraphEdgeType = "dependency";
 export const GraphEdgeTypeFlow: GraphEdgeType = "flow";
 export const GraphEdgeTypeConditional: GraphEdgeType = "conditional";
@@ -9919,6 +9929,7 @@ export const GraphEdgeTypeReferences: GraphEdgeType = "references";
 export const GraphEdgeTypeSupersedes: GraphEdgeType = "supersedes";
 export const GraphEdgeTypeInput: GraphEdgeType = "input";
 export const GraphEdgeTypeOutput: GraphEdgeType = "output";
+export const GraphEdgeTypeRunsOn: GraphEdgeType = "runs_on";
 /**
  * InterruptResourceTurn is an interrupt that holds a run's next turn before
  * its model call, with nothing in flight; its ResourceID is the run's. An

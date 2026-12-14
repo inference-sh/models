@@ -133,9 +133,11 @@ type InternalToolsConfig struct {
 	Remote      *bool `json:"remote,omitempty" yaml:"remote,omitempty"`
 	Knowledge   *bool `json:"knowledge,omitempty" yaml:"knowledge,omitempty"`
 	Wait        *bool `json:"wait,omitempty" yaml:"wait,omitempty"`
-	// Jobs lets the agent start sub-agents as background jobs (the
-	// background argument of its agent tools) and gives it job_list and
-	// job_stop. Opt-in.
+	// Jobs lets the agent start a sub-agent, an app run or a remote_exec
+	// command as a background job (the background argument of its agent
+	// tools, app tools and remote_exec) and gives it job_list, job_output,
+	// job_message and job_stop. Only in a chat a person started in the
+	// app, for its top-level agent. Opt-in.
 	Jobs *bool `json:"jobs,omitempty" yaml:"jobs,omitempty"`
 	// Credentials offers credentials_search and credentials_ask: the agent
 	// reads which logins the person running it has, finds a provider, and
@@ -7154,6 +7156,11 @@ type WsSandboxStatusPayload struct {
 	Error      string          `json:"error,omitempty"` // redacted, short
 	// Reason is why a failed box failed, when it is one the API acts on.
 	Reason SandboxBoxReason `json:"reason,omitempty"`
+	// Image is the box's image manifest (/etc/inference/sandbox.json, the
+	// image's own account of its OS, user, sudo and tools), sent with
+	// running. Absent from an engine that does not read it, or for an
+	// image without one.
+	Image json.RawMessage `json:"image,omitempty"`
 }
 
 // SandboxReport is one box in EngineTelemetry.Sandboxes: the whole set each
@@ -7320,6 +7327,10 @@ type SandboxDTO struct {
 	// agent version declares, cut to what the run's starter holds. Absent
 	// or empty: nothing beyond the remote.
 	APIScopes []Scope `json:"api_scopes,omitempty"`
+	// ImageManifest is what its box's image says it is (OS, user, sudo,
+	// tools and versions, what it leaves out), as the engine read it from
+	// the image; absent until a box of it has run on an engine that sends it.
+	ImageManifest json.RawMessage `json:"image_manifest,omitempty"`
 }
 
 // SandboxFileKind is what a path on a sandbox is.
@@ -12537,10 +12548,19 @@ const (
 	ResourceTypeKnowledge ResourceType = "knowledge"
 	ResourceTypeApp       ResourceType = "app"
 	ResourceTypeAgent     ResourceType = "agent"
+	ResourceTypeArtifact  ResourceType = "artifact"
 )
 
 // GraphEdgeType defines the type of edge relationship
 type GraphEdgeType string
+
+// DrivesExecution reports whether the runtime acts on edges of this type:
+// dependency edges gate readiness and cascade failure, execution edges say
+// which call or message a task answers. Every other type only records how
+// things relate, and is safe to add for provenance.
+func (t GraphEdgeType) DrivesExecution() bool {
+	return t == GraphEdgeTypeDependency || t == GraphEdgeTypeExecution
+}
 
 func (v GraphEdgeType) Value() (driver.Value, error) {
 	return string(v), nil
@@ -12558,6 +12578,7 @@ const (
 	GraphEdgeTypeSupersedes  GraphEdgeType = "supersedes"
 	GraphEdgeTypeInput       GraphEdgeType = "input"
 	GraphEdgeTypeOutput      GraphEdgeType = "output"
+	GraphEdgeTypeRunsOn      GraphEdgeType = "runs_on"
 )
 
 // --------------------

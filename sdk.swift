@@ -122,9 +122,11 @@ public struct InternalToolsConfig: Codable, Sendable {
     public var remote: Bool?
     public var knowledge: Bool?
     public var wait: Bool?
-    /// Jobs lets the agent start sub-agents as background jobs (the
-    /// background argument of its agent tools) and gives it job_list and
-    /// job_stop. Opt-in.
+    /// Jobs lets the agent start a sub-agent, an app run or a remote_exec
+    /// command as a background job (the background argument of its agent
+    /// tools, app tools and remote_exec) and gives it job_list, job_output,
+    /// job_message and job_stop. Only in a chat a person started in the
+    /// app, for its top-level agent. Opt-in.
     public var jobs: Bool?
     /// Credentials offers credentials_search and credentials_ask: the agent
     /// reads which logins the person running it has, finds a provider, and
@@ -15326,6 +15328,10 @@ public struct SandboxDTO: Codable, Sendable {
     /// agent version declares, cut to what the run's starter holds. Absent
     /// or empty: nothing beyond the remote.
     public var apiScopes: [Scope]?
+    /// ImageManifest is what its box's image says it is (OS, user, sudo,
+    /// tools and versions, what it leaves out), as the engine read it from
+    /// the image; absent until a box of it has run on an engine that sends it.
+    public var imageManifest: JSONValue?
 
     public init(
         id: String = "",
@@ -15357,7 +15363,8 @@ public struct SandboxDTO: Codable, Sendable {
         diskKeptUntil: String? = nil,
         idleTimeoutSeconds: Int = 0,
         lastActivityAt: String? = nil,
-        apiScopes: [Scope]? = nil
+        apiScopes: [Scope]? = nil,
+        imageManifest: JSONValue? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -15389,6 +15396,7 @@ public struct SandboxDTO: Codable, Sendable {
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.lastActivityAt = lastActivityAt
         self.apiScopes = apiScopes
+        self.imageManifest = imageManifest
     }
 
     enum CodingKeys: String, CodingKey {
@@ -15422,6 +15430,7 @@ public struct SandboxDTO: Codable, Sendable {
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case lastActivityAt = "last_activity_at"
         case apiScopes = "api_scopes"
+        case imageManifest = "image_manifest"
     }
 }
 
@@ -21509,6 +21518,7 @@ public struct ResourceType: RawRepresentable, Codable, Hashable, Sendable {
     public static let knowledge = ResourceType(rawValue: "knowledge")
     public static let app = ResourceType(rawValue: "app")
     public static let agent = ResourceType(rawValue: "agent")
+    public static let artifact = ResourceType(rawValue: "artifact")
 }
 
 /// GraphEdgeType defines the type of edge relationship
@@ -21527,6 +21537,7 @@ public struct GraphEdgeType: RawRepresentable, Codable, Hashable, Sendable {
     public static let supersedes = GraphEdgeType(rawValue: "supersedes")
     public static let input = GraphEdgeType(rawValue: "input")
     public static let output = GraphEdgeType(rawValue: "output")
+    public static let runsOn = GraphEdgeType(rawValue: "runs_on")
 }
 
 /// InterruptHold is what a pending interrupt does to the run it was raised
