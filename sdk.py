@@ -26,9 +26,11 @@ class InternalToolsConfig(TypedDict, total=False):
     remote: Optional[bool]
     knowledge: Optional[bool]
     wait: Optional[bool]
-    # Jobs lets the agent start sub-agents as background jobs (the
-    # background argument of its agent tools) and gives it job_list and
-    # job_stop. Opt-in.
+    # Jobs lets the agent start a sub-agent, an app run or a remote_exec
+    # command as a background job (the background argument of its agent
+    # tools, app tools and remote_exec) and gives it job_list, job_output,
+    # job_message and job_stop. Only in a chat a person started in the
+    # app, for its top-level agent. Opt-in.
     jobs: Optional[bool]
     # Credentials offers credentials_search and credentials_ask: the agent
     # reads which logins the person running it has, finds a provider, and
@@ -5899,6 +5901,10 @@ class SandboxDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # agent version declares, cut to what the run's starter holds. Absent
     # or empty: nothing beyond the remote.
     api_scopes: List[Scope]
+    # ImageManifest is what its box's image says it is (OS, user, sudo,
+    # tools and versions, what it leaves out), as the engine read it from
+    # the image; absent until a box of it has run on an engine that sends it.
+    image_manifest: Any
 
 # SecretDTO for API responses - VALUE IS NEVER EXPOSED
 class SecretDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -7400,6 +7406,7 @@ class ResourceType(str, Enum):
     KNOWLEDGE = "knowledge"
     APP = "app"
     AGENT = "agent"
+    ARTIFACT = "artifact"
 
 class GraphEdgeType(str, Enum):
     DEPENDENCY = "dependency"
@@ -7413,6 +7420,7 @@ class GraphEdgeType(str, Enum):
     SUPERSEDES = "supersedes"
     INPUT = "input"
     OUTPUT = "output"
+    RUNS_ON = "runs_on"
 
 # InterruptResourceTurn is an interrupt that holds a run's next turn before
 # its model call, with nothing in flight; its ResourceID is the run's. An
