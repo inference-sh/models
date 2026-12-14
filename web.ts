@@ -67,6 +67,12 @@ export interface AffinityKey {
   version_id: string;
   setup?: string;
   session_id?: string;
+  /**
+   * Owner is for whom the process works: an opaque keyed digest of the
+   * run's team, user, credentials and caller secrets (the API's
+   * scheduler affinityOwner). Another owner never reuses the process.
+   */
+  owner?: string;
 }
 /**
  * InternalToolsConfig controls which built-in tools are enabled for an agent
@@ -12608,6 +12614,10 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
   egress?: TaskEgress;
   session_id?: string;
   session_timeout?: number /* int */;
+  /**
+   * AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+   */
+  affinity_owner?: string;
 }
 /**
  * TaskDispatchPayload is the minimal task representation sent to engines for
@@ -12629,6 +12639,10 @@ export interface TaskDispatchPayload {
   worker_id?: string;
   session_id?: string;
   session_timeout?: number /* int */;
+  /**
+   * AffinityOwner is AffinityKey.Owner.
+   */
+  affinity_owner?: string;
   /**
    * Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
    */

@@ -17033,6 +17033,8 @@ public struct TaskDTO: Codable, Sendable {
     @Indirect public var egress: TaskEgress?
     public var sessionId: String?
     public var sessionTimeout: Int?
+    /// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+    public var affinityOwner: String?
 
     public init(
         id: String = "",
@@ -17079,7 +17081,8 @@ public struct TaskDTO: Codable, Sendable {
         usageEvents: [UsageEventDTO]? = nil,
         egress: TaskEgress? = nil,
         sessionId: String? = nil,
-        sessionTimeout: Int? = nil
+        sessionTimeout: Int? = nil,
+        affinityOwner: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -17126,6 +17129,7 @@ public struct TaskDTO: Codable, Sendable {
         self.egress = egress
         self.sessionId = sessionId
         self.sessionTimeout = sessionTimeout
+        self.affinityOwner = affinityOwner
     }
 
     enum CodingKeys: String, CodingKey {
@@ -17174,6 +17178,7 @@ public struct TaskDTO: Codable, Sendable {
         case egress = "egress"
         case sessionId = "session_id"
         case sessionTimeout = "session_timeout"
+        case affinityOwner = "affinity_owner"
     }
 }
 

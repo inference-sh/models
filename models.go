@@ -29,12 +29,16 @@ type AffinityKey struct {
 	VersionID string  `json:"version_id"`
 	Setup     string  `json:"setup,omitempty"`
 	SessionID *string `json:"session_id,omitempty"`
+	// Owner is for whom the process works: an opaque keyed digest of the
+	// run's team, user, credentials and caller secrets (the API's
+	// scheduler affinityOwner). Another owner never reuses the process.
+	Owner string `json:"owner,omitempty"`
 }
 
 // FromTaskDTO creates an AffinityKey from a TaskDTO.
 // Usage: key := AffinityKey{}.FromTaskDTO(task)
 func (AffinityKey) FromTaskDTO(task *TaskDTO) AffinityKey {
-	key := AffinityKey{AppID: task.AppID, VersionID: task.AppVersionID, SessionID: task.SessionID}
+	key := AffinityKey{AppID: task.AppID, VersionID: task.AppVersionID, SessionID: task.SessionID, Owner: task.AffinityOwner}
 	if task.Setup != nil {
 		key.Setup = string(*task.Setup)
 	}
@@ -46,9 +50,9 @@ func (k AffinityKey) HasSession() bool {
 	return k.SessionID != nil && *k.SessionID != ""
 }
 
-// SameAs checks if two keys represent the same affinity (exact match including setup).
+// SameAs checks if two keys represent the same affinity (exact match including setup and owner).
 func (a AffinityKey) SameAs(b AffinityKey) bool {
-	return a.AppID == b.AppID && a.VersionID == b.VersionID && a.Setup == b.Setup && (a.SessionID == nil && b.SessionID == nil || a.SessionID != nil && b.SessionID != nil && *a.SessionID == *b.SessionID)
+	return a.AppID == b.AppID && a.VersionID == b.VersionID && a.Setup == b.Setup && a.Owner == b.Owner && (a.SessionID == nil && b.SessionID == nil || a.SessionID != nil && b.SessionID != nil && *a.SessionID == *b.SessionID)
 }
 
 // MatchesApp checks if keys are for the same app (ignoring version/session/setup).
@@ -69,7 +73,7 @@ func (a AffinityKey) MatchesSetup(b AffinityKey) bool {
 // CanReuseContainer checks if a task with key `a` can reuse a container
 // currently running with key `b`.
 func (a AffinityKey) CanReuseContainer(b AffinityKey) bool {
-	if !a.MatchesSetup(b) {
+	if !a.MatchesSetup(b) || a.Owner != b.Owner {
 		return false
 	}
 	if a.SessionID != nil && *a.SessionID == "new" {
@@ -9145,6 +9149,8 @@ type TaskDTO struct {
 	Egress         *TaskEgress `json:"egress,omitempty"`
 	SessionID      *string     `json:"session_id,omitempty"`
 	SessionTimeout *int        `json:"session_timeout,omitempty"`
+	// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+	AffinityOwner string `json:"affinity_owner,omitempty"`
 }
 
 // TaskDispatchPayload is the minimal task representation sent to engines for
@@ -9165,6 +9171,8 @@ type TaskDispatchPayload struct {
 	WorkerID       *string          `json:"worker_id,omitempty"`
 	SessionID      *string          `json:"session_id,omitempty"`
 	SessionTimeout *int             `json:"session_timeout,omitempty"`
+	// AffinityOwner is AffinityKey.Owner.
+	AffinityOwner string `json:"affinity_owner,omitempty"`
 	// Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
 	AppName    string            `json:"app_name"`
 	Repository string            `json:"repository"`
@@ -9181,7 +9189,7 @@ type TaskDispatchPayload struct {
 // dispatch fields into the nested App/AppVersion pointers that the engine's
 // internal pipeline expects.
 func (d TaskDispatchPayload) ToDTO() TaskDTO {
-	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
+	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, AffinityOwner: d.AffinityOwner, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
 }
 
 // TaskResultDTO is a slim response for task run/result endpoints.

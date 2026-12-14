@@ -5986,6 +5986,8 @@ class TaskDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     egress: Optional[TaskEgress]
     session_id: Optional[str]
     session_timeout: Optional[int]
+    # AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+    affinity_owner: str
 
 class TelemetryReportDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     ip: str

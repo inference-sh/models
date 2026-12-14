@@ -7465,6 +7465,10 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
   egress?: TaskEgress;
   session_id?: string;
   session_timeout?: number /* int */;
+  /**
+   * AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+   */
+  affinity_owner?: string;
 }
 /**
  * TaskResultDTO is a slim response for task run/result endpoints.
