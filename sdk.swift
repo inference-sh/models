@@ -4068,10 +4068,11 @@ public struct AppSandbox: Codable, Sendable {
     public var userNamespaces: Bool?
     /// RunsUserCode declares that the app runs code its caller supplies
     /// (python-executor, shell). Such code could change what the app's
-    /// shared dirs hold for the next caller, so each owner gets an isolated
-    /// world of its own (TaskDispatchPayload.IsolationKey). It tightens the
-    /// sandbox: it is not an exception (SandboxExceptions) and no review
-    /// gates it.
+    /// shared dirs hold for the next caller, so each user gets an isolated
+    /// world of its own (TaskDispatchPayload.IsolationKey). Declared on the
+    /// app's current version, it isolates every version of the app, older
+    /// pinned ones included. It tightens the sandbox: it is not an
+    /// exception (SandboxExceptions) and no review gates it.
     public var runsUserCode: Bool?
 
     public init(
