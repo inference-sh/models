@@ -1090,6 +1090,13 @@ class AppSandbox(TypedDict, total=False):
     # profile allows clone, unshare, setns and chroot; it gains no
     # capability on the host.
     user_namespaces: bool
+    # RunsUserCode declares that the app runs code its caller supplies
+    # (python-executor, shell). Such code could change what the app's
+    # shared dirs hold for the next caller, so each owner gets an isolated
+    # world of its own (TaskDispatchPayload.IsolationKey). It tightens the
+    # sandbox: it is not an exception (SandboxExceptions) and no review
+    # gates it.
+    runs_user_code: bool
 
 # DeployWarning is something a deploy accepted but the author should fix:
 # the app works, but asks for more than it needs or says less than clients
@@ -5994,6 +6001,9 @@ class TaskDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     session_timeout: Optional[int]
     # AffinityOwner is AffinityKey.Owner, set only on a dispatch.
     affinity_owner: str
+    # IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+    # dispatch.
+    isolation_key: str
 
 class TelemetryReportDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     ip: str
@@ -6559,6 +6569,14 @@ class EngineCapability(str, Enum):
     # (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
     # its own, which the API does not know.
     EGRESS_PLACEHOLDERS = "egress_placeholders"
+    # EngineCapabilityIsolationKey: the engine gives a task dispatched with
+    # an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+    # and caches of that key's own, and the app's code and installed
+    # packages read-only, so code the caller supplies cannot change what
+    # another key's runs load. A task of a version that runs its caller's
+    # code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+    # other engine would give it the app's shared dirs.
+    ISOLATION_KEY = "isolation_key"
 
 # MaxOvercommit and MaxCPUSlots bound what EngineCapacityPolicy may say.
 class EngineCapacityLimit(IntEnum):

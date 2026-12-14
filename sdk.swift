@@ -4066,21 +4066,31 @@ public struct AppSandbox: Codable, Sendable {
     /// profile allows clone, unshare, setns and chroot; it gains no
     /// capability on the host.
     public var userNamespaces: Bool?
+    /// RunsUserCode declares that the app runs code its caller supplies
+    /// (python-executor, shell). Such code could change what the app's
+    /// shared dirs hold for the next caller, so each owner gets an isolated
+    /// world of its own (TaskDispatchPayload.IsolationKey). It tightens the
+    /// sandbox: it is not an exception (SandboxExceptions) and no review
+    /// gates it.
+    public var runsUserCode: Bool?
 
     public init(
         hostNetwork: Bool? = nil,
         capabilities: [String]? = nil,
-        userNamespaces: Bool? = nil
+        userNamespaces: Bool? = nil,
+        runsUserCode: Bool? = nil
     ) {
         self.hostNetwork = hostNetwork
         self.capabilities = capabilities
         self.userNamespaces = userNamespaces
+        self.runsUserCode = runsUserCode
     }
 
     enum CodingKeys: String, CodingKey {
         case hostNetwork = "host_network"
         case capabilities = "capabilities"
         case userNamespaces = "user_namespaces"
+        case runsUserCode = "runs_user_code"
     }
 }
 
@@ -8523,6 +8533,14 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
     /// its own, which the API does not know.
     public static let egressPlaceholders = EngineCapability(rawValue: "egress_placeholders")
+    /// EngineCapabilityIsolationKey: the engine gives a task dispatched with
+    /// an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+    /// and caches of that key's own, and the app's code and installed
+    /// packages read-only, so code the caller supplies cannot change what
+    /// another key's runs load. A task of a version that runs its caller's
+    /// code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+    /// other engine would give it the app's shared dirs.
+    public static let isolationKey = EngineCapability(rawValue: "isolation_key")
 }
 
 /// EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -17044,6 +17062,9 @@ public struct TaskDTO: Codable, Sendable {
     public var sessionTimeout: Int?
     /// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
     public var affinityOwner: String?
+    /// IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+    /// dispatch.
+    public var isolationKey: String?
 
     public init(
         id: String = "",
@@ -17091,7 +17112,8 @@ public struct TaskDTO: Codable, Sendable {
         egress: TaskEgress? = nil,
         sessionId: String? = nil,
         sessionTimeout: Int? = nil,
-        affinityOwner: String? = nil
+        affinityOwner: String? = nil,
+        isolationKey: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -17139,6 +17161,7 @@ public struct TaskDTO: Codable, Sendable {
         self.sessionId = sessionId
         self.sessionTimeout = sessionTimeout
         self.affinityOwner = affinityOwner
+        self.isolationKey = isolationKey
     }
 
     enum CodingKeys: String, CodingKey {
@@ -17188,6 +17211,7 @@ public struct TaskDTO: Codable, Sendable {
         case sessionId = "session_id"
         case sessionTimeout = "session_timeout"
         case affinityOwner = "affinity_owner"
+        case isolationKey = "isolation_key"
     }
 }
 
