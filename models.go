@@ -2283,10 +2283,11 @@ type AppSandbox struct {
 	UserNamespaces bool `json:"user_namespaces,omitempty" yaml:"user_namespaces"`
 	// RunsUserCode declares that the app runs code its caller supplies
 	// (python-executor, shell). Such code could change what the app's
-	// shared dirs hold for the next caller, so each owner gets an isolated
-	// world of its own (TaskDispatchPayload.IsolationKey). It tightens the
-	// sandbox: it is not an exception (SandboxExceptions) and no review
-	// gates it.
+	// shared dirs hold for the next caller, so each user gets an isolated
+	// world of its own (TaskDispatchPayload.IsolationKey). Declared on the
+	// app's current version, it isolates every version of the app, older
+	// pinned ones included. It tightens the sandbox: it is not an
+	// exception (SandboxExceptions) and no review gates it.
 	RunsUserCode bool `json:"runs_user_code,omitempty" yaml:"runs_user_code"`
 }
 
@@ -9204,9 +9205,11 @@ type TaskDispatchPayload struct {
 	AffinityOwner string `json:"affinity_owner,omitempty"`
 	// IsolationKey names the isolated world the engine gives this run: its
 	// own writable app dirs and caches, shared with no run of another key.
-	// Empty is the app's shared dirs. Set for a version that runs its
-	// caller's code (AppSandbox.RunsUserCode), to AffinityOwner; an engine
-	// that takes one advertises the "isolation_key" capability.
+	// Empty is the app's shared dirs. Set for a run of an app that runs its
+	// caller's code (AppSandbox.RunsUserCode), to an opaque keyed digest
+	// of the run's team and user (not AffinityOwner: a refreshed token
+	// keeps the same world); an engine that takes one advertises the
+	// "isolation_key" capability.
 	IsolationKey string `json:"isolation_key,omitempty"`
 	// Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
 	AppName    string            `json:"app_name"`
