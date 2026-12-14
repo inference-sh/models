@@ -2281,6 +2281,13 @@ type AppSandbox struct {
 	// profile allows clone, unshare, setns and chroot; it gains no
 	// capability on the host.
 	UserNamespaces bool `json:"user_namespaces,omitempty" yaml:"user_namespaces"`
+	// RunsUserCode declares that the app runs code its caller supplies
+	// (python-executor, shell). Such code could change what the app's
+	// shared dirs hold for the next caller, so each owner gets an isolated
+	// world of its own (TaskDispatchPayload.IsolationKey). It tightens the
+	// sandbox: it is not an exception (SandboxExceptions) and no review
+	// gates it.
+	RunsUserCode bool `json:"runs_user_code,omitempty" yaml:"runs_user_code"`
 }
 
 // AppVersionDTO is the API response for an app version.
@@ -4287,6 +4294,14 @@ const (
 	// (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
 	// its own, which the API does not know.
 	EngineCapabilityEgressPlaceholders EngineCapability = "egress_placeholders"
+	// EngineCapabilityIsolationKey: the engine gives a task dispatched with
+	// an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+	// and caches of that key's own, and the app's code and installed
+	// packages read-only, so code the caller supplies cannot change what
+	// another key's runs load. A task of a version that runs its caller's
+	// code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+	// other engine would give it the app's shared dirs.
+	EngineCapabilityIsolationKey EngineCapability = "isolation_key"
 )
 
 // EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -9162,6 +9177,9 @@ type TaskDTO struct {
 	SessionTimeout *int        `json:"session_timeout,omitempty"`
 	// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
 	AffinityOwner string `json:"affinity_owner,omitempty"`
+	// IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+	// dispatch.
+	IsolationKey string `json:"isolation_key,omitempty"`
 }
 
 // TaskDispatchPayload is the minimal task representation sent to engines for
@@ -9184,6 +9202,12 @@ type TaskDispatchPayload struct {
 	SessionTimeout *int             `json:"session_timeout,omitempty"`
 	// AffinityOwner is AffinityKey.Owner.
 	AffinityOwner string `json:"affinity_owner,omitempty"`
+	// IsolationKey names the isolated world the engine gives this run: its
+	// own writable app dirs and caches, shared with no run of another key.
+	// Empty is the app's shared dirs. Set for a version that runs its
+	// caller's code (AppSandbox.RunsUserCode), to AffinityOwner; an engine
+	// that takes one advertises the "isolation_key" capability.
+	IsolationKey string `json:"isolation_key,omitempty"`
 	// Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
 	AppName    string            `json:"app_name"`
 	Repository string            `json:"repository"`
@@ -9200,7 +9224,7 @@ type TaskDispatchPayload struct {
 // dispatch fields into the nested App/AppVersion pointers that the engine's
 // internal pipeline expects.
 func (d TaskDispatchPayload) ToDTO() TaskDTO {
-	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, AffinityOwner: d.AffinityOwner, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
+	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, AffinityOwner: d.AffinityOwner, IsolationKey: d.IsolationKey, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
 }
 
 // TaskResultDTO is a slim response for task run/result endpoints.

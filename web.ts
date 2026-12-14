@@ -3095,6 +3095,15 @@ export interface AppSandbox {
    * capability on the host.
    */
   user_namespaces?: boolean;
+  /**
+   * RunsUserCode declares that the app runs code its caller supplies
+   * (python-executor, shell). Such code could change what the app's
+   * shared dirs hold for the next caller, so each owner gets an isolated
+   * world of its own (TaskDispatchPayload.IsolationKey). It tightens the
+   * sandbox: it is not an exception (SandboxExceptions) and no review
+   * gates it.
+   */
+  runs_user_code?: boolean;
 }
 /**
  * AppVersionDTO is the API response for an app version.
@@ -6043,7 +6052,8 @@ export type EngineCapability =
   | "egress_host_suffix"
   | "egress_host_any"
   | "egress_grant_push"
-  | "egress_placeholders";
+  | "egress_placeholders"
+  | "isolation_key";
 /**
  * EngineCapabilityEgressGateway: the engine runs its sandboxes behind
  * the egress gateway, so it can take bound secrets (the v2 secrets
@@ -6182,6 +6192,16 @@ export const EngineCapabilityEgressGrantPush: EngineCapability = "egress_grant_p
  * its own, which the API does not know.
  */
 export const EngineCapabilityEgressPlaceholders: EngineCapability = "egress_placeholders";
+/**
+ * EngineCapabilityIsolationKey: the engine gives a task dispatched with
+ * an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+ * and caches of that key's own, and the app's code and installed
+ * packages read-only, so code the caller supplies cannot change what
+ * another key's runs load. A task of a version that runs its caller's
+ * code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+ * other engine would give it the app's shared dirs.
+ */
+export const EngineCapabilityIsolationKey: EngineCapability = "isolation_key";
 /**
  * EngineCapabilities is a set of capabilities, kept as a list. Nil and
  * empty are the same: nothing beyond the base contract.
@@ -12633,6 +12653,11 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
    * AffinityOwner is AffinityKey.Owner, set only on a dispatch.
    */
   affinity_owner?: string;
+  /**
+   * IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+   * dispatch.
+   */
+  isolation_key?: string;
 }
 /**
  * TaskDispatchPayload is the minimal task representation sent to engines for
@@ -12658,6 +12683,14 @@ export interface TaskDispatchPayload {
    * AffinityOwner is AffinityKey.Owner.
    */
   affinity_owner?: string;
+  /**
+   * IsolationKey names the isolated world the engine gives this run: its
+   * own writable app dirs and caches, shared with no run of another key.
+   * Empty is the app's shared dirs. Set for a version that runs its
+   * caller's code (AppSandbox.RunsUserCode), to AffinityOwner; an engine
+   * that takes one advertises the "isolation_key" capability.
+   */
+  isolation_key?: string;
   /**
    * Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
    */
