@@ -17066,6 +17066,9 @@ public struct TaskDTO: Codable, Sendable {
     /// IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
     /// dispatch.
     public var isolationKey: String?
+    /// WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+    /// dispatch.
+    public var workerImage: String?
 
     public init(
         id: String = "",
@@ -17114,7 +17117,8 @@ public struct TaskDTO: Codable, Sendable {
         sessionId: String? = nil,
         sessionTimeout: Int? = nil,
         affinityOwner: String? = nil,
-        isolationKey: String? = nil
+        isolationKey: String? = nil,
+        workerImage: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -17163,6 +17167,7 @@ public struct TaskDTO: Codable, Sendable {
         self.sessionTimeout = sessionTimeout
         self.affinityOwner = affinityOwner
         self.isolationKey = isolationKey
+        self.workerImage = workerImage
     }
 
     enum CodingKeys: String, CodingKey {
@@ -17213,6 +17218,7 @@ public struct TaskDTO: Codable, Sendable {
         case sessionTimeout = "session_timeout"
         case affinityOwner = "affinity_owner"
         case isolationKey = "isolation_key"
+        case workerImage = "worker_image"
     }
 }
 

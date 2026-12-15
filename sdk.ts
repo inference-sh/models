@@ -7503,6 +7503,11 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
    * dispatch.
    */
   isolation_key?: string;
+  /**
+   * WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+   * dispatch.
+   */
+  worker_image?: string;
 }
 /**
  * TaskResultDTO is a slim response for task run/result endpoints.

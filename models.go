@@ -9181,6 +9181,9 @@ type TaskDTO struct {
 	// IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
 	// dispatch.
 	IsolationKey string `json:"isolation_key,omitempty"`
+	// WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+	// dispatch.
+	WorkerImage string `json:"worker_image,omitempty"`
 }
 
 // TaskDispatchPayload is the minimal task representation sent to engines for
@@ -9217,6 +9220,11 @@ type TaskDispatchPayload struct {
 	Kernel     string            `json:"kernel"`
 	AppEnv     map[string]string `json:"app_env,omitempty"`
 	GPUCount   int               `json:"gpu_count"`
+	// WorkerImage is the image the task's worker runs in, pinned to its
+	// digest (the platform's images.worker_cpu or images.worker_gpu, by
+	// GPUCount). Empty is the engine's built-in default. A warm worker
+	// made of another image is not reused for the task.
+	WorkerImage string `json:"worker_image,omitempty"`
 	// Sandbox is the app version's declared sandbox exceptions, which the
 	// engine enforces. Always sent: the empty value is the hardened default
 	// (models.AppVersion.SandboxDeclared).
@@ -9227,7 +9235,7 @@ type TaskDispatchPayload struct {
 // dispatch fields into the nested App/AppVersion pointers that the engine's
 // internal pipeline expects.
 func (d TaskDispatchPayload) ToDTO() TaskDTO {
-	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, AffinityOwner: d.AffinityOwner, IsolationKey: d.IsolationKey, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
+	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, AffinityOwner: d.AffinityOwner, IsolationKey: d.IsolationKey, WorkerImage: d.WorkerImage, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
 }
 
 // TaskResultDTO is a slim response for task run/result endpoints.
