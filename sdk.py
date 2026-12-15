@@ -6005,6 +6005,9 @@ class TaskDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
     # dispatch.
     isolation_key: str
+    # WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+    # dispatch.
+    worker_image: str
 
 class TelemetryReportDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     ip: str

@@ -12659,6 +12659,11 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
    * dispatch.
    */
   isolation_key?: string;
+  /**
+   * WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+   * dispatch.
+   */
+  worker_image?: string;
 }
 /**
  * TaskDispatchPayload is the minimal task representation sent to engines for
@@ -12702,6 +12707,13 @@ export interface TaskDispatchPayload {
   kernel: string;
   app_env?: { [key: string]: string};
   gpu_count: number /* int */;
+  /**
+   * WorkerImage is the image the task's worker runs in, pinned to its
+   * digest (the platform's images.worker_cpu or images.worker_gpu, by
+   * GPUCount). Empty is the engine's built-in default. A warm worker
+   * made of another image is not reused for the task.
+   */
+  worker_image?: string;
   /**
    * Sandbox is the app version's declared sandbox exceptions, which the
    * engine enforces. Always sent: the empty value is the hardened default
