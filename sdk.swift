@@ -126,7 +126,7 @@ public struct InternalToolsConfig: Codable, Sendable {
     /// command as a background job (the background argument of its agent
     /// tools, app tools and remote_exec) and gives it job_list, job_output,
     /// job_message and job_stop. Only in a chat a person started in the
-    /// app, for its top-level agent. Opt-in.
+    /// app, for its top-level agent. On unless set to false.
     public var jobs: Bool?
     /// Credentials offers credentials_search and credentials_ask: the agent
     /// reads which logins the person running it has, finds a provider, and
@@ -3232,7 +3232,7 @@ public struct ScopeDefinition: Codable, Sendable {
     public var group: ScopeGroup
     /// SignInOnly: only the account holder's own sign-in (browser session,
     /// CLI login) holds it. No API key, workspace key, OAuth token, bound or
-    /// grant session can be granted it or pass a check for it.
+    /// grant session holds it (an own app's attested token: the account ones).
     public var signInOnly: Bool?
     /// NotForApps: an app's OAuth token, a bound session or a grant never
     /// holds it, whatever it was granted; the person's sign-in and API keys
@@ -3369,7 +3369,7 @@ public struct ScopesResponse: Codable, Sendable {
     /// AccountScopes are the account holder's own scopes (approvals,
     /// profile and sessions, keys, billing writes) a sign-in may be approved
     /// for: the device approval page offers them as their own section. No
-    /// key or app is ever granted one.
+    /// key is granted one, nor any app but the platform's own (attested).
     public var accountScopes: [ScopeDefinition]?
     /// AccountGroups are the groups AccountScopes fall in, so the page labels
     /// them the way it labels Groups.
@@ -5980,19 +5980,23 @@ public struct ChatAgentDTO: Codable, Sendable {
     @Indirect public var agent: AgentDTO?
     public var agentVersionId: String
     @Indirect public var agentVersion: AgentVersionDTO?
+    /// AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+    public var agentDraftId: String?
 
     public init(
         chatId: String = "",
         agentId: String = "",
         agent: AgentDTO? = nil,
         agentVersionId: String = "",
-        agentVersion: AgentVersionDTO? = nil
+        agentVersion: AgentVersionDTO? = nil,
+        agentDraftId: String? = nil
     ) {
         self.chatId = chatId
         self.agentId = agentId
         self.agent = agent
         self.agentVersionId = agentVersionId
         self.agentVersion = agentVersion
+        self.agentDraftId = agentDraftId
     }
 
     enum CodingKeys: String, CodingKey {
@@ -6001,6 +6005,7 @@ public struct ChatAgentDTO: Codable, Sendable {
         case agent = "agent"
         case agentVersionId = "agent_version_id"
         case agentVersion = "agent_version"
+        case agentDraftId = "agent_draft_id"
     }
 }
 
@@ -6031,6 +6036,10 @@ public struct ChatDTO: Codable, Sendable {
     @Indirect public var agent: AgentDTO?
     public var agentVersionId: String?
     @Indirect public var agentVersion: AgentVersionDTO?
+    /// AgentDraftID is the chat's own draft of its agent, when its config
+    /// was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+    /// on the draft while AgentVersionID is the same id.
+    public var agentDraftId: String?
     public var name: String
     public var description: String
     /// ChatMessages is left out when the messages were not loaded. The chat
@@ -6079,6 +6088,7 @@ public struct ChatDTO: Codable, Sendable {
         agent: AgentDTO? = nil,
         agentVersionId: String? = nil,
         agentVersion: AgentVersionDTO? = nil,
+        agentDraftId: String? = nil,
         name: String = "",
         description: String = "",
         chatMessages: [ChatMessageDTO]? = nil,
@@ -6114,6 +6124,7 @@ public struct ChatDTO: Codable, Sendable {
         self.agent = agent
         self.agentVersionId = agentVersionId
         self.agentVersion = agentVersion
+        self.agentDraftId = agentDraftId
         self.name = name
         self.description = description
         self.chatMessages = chatMessages
@@ -6151,6 +6162,7 @@ public struct ChatDTO: Codable, Sendable {
         case agent = "agent"
         case agentVersionId = "agent_version_id"
         case agentVersion = "agent_version"
+        case agentDraftId = "agent_draft_id"
         case name = "name"
         case description = "description"
         case chatMessages = "chat_messages"
@@ -18602,6 +18614,81 @@ public struct VariableListResponse: Codable, Sendable {
         case nextCursor = "next_cursor"
         case hasNext = "has_next"
         case itemsPerPage = "items_per_page"
+    }
+}
+
+/// WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+/// an app signed in with OAuth (maku) gives its browser panel a web session
+/// from its access token.
+public struct WebHandoffRequest: Codable, Sendable {
+    /// RedirectTo is where the panel lands once signed in: a path on the
+    /// app, or a URL on it. Empty or refused: the app's home.
+    public var redirectTo: String?
+
+    public init(
+        redirectTo: String? = nil
+    ) {
+        self.redirectTo = redirectTo
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case redirectTo = "redirect_to"
+    }
+}
+
+/// WebHandoffResponse is a handoff code and the app URL that redeems it.
+/// Open URL as it is in the panel: it carries the code in its fragment. The
+/// code is single use and lapses at ExpiresAt (a minute).
+public struct WebHandoffResponse: Codable, Sendable {
+    public var code: String
+    public var url: String
+    public var expiresAt: String
+
+    public init(
+        code: String = "",
+        url: String = "",
+        expiresAt: String = ""
+    ) {
+        self.code = code
+        self.url = url
+        self.expiresAt = expiresAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code = "code"
+        case url = "url"
+        case expiresAt = "expires_at"
+    }
+}
+
+/// WebHandoffRedeemRequest redeems a handoff code (POST
+/// /auth/web-handoff/redeem, from the app's /auth/handoff page).
+public struct WebHandoffRedeemRequest: Codable, Sendable {
+    public var code: String
+
+    public init(
+        code: String = ""
+    ) {
+        self.code = code
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code = "code"
+    }
+}
+
+/// WebHandoffRedeemResponse is where the signed-in panel goes next.
+public struct WebHandoffRedeemResponse: Codable, Sendable {
+    public var redirectTo: String
+
+    public init(
+        redirectTo: String = ""
+    ) {
+        self.redirectTo = redirectTo
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case redirectTo = "redirect_to"
     }
 }
 

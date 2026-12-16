@@ -137,7 +137,7 @@ type InternalToolsConfig struct {
 	// command as a background job (the background argument of its agent
 	// tools, app tools and remote_exec) and gives it job_list, job_output,
 	// job_message and job_stop. Only in a chat a person started in the
-	// app, for its top-level agent. Opt-in.
+	// app, for its top-level agent. On unless set to false.
 	Jobs *bool `json:"jobs,omitempty" yaml:"jobs,omitempty"`
 	// Credentials offers credentials_search and credentials_ask: the agent
 	// reads which logins the person running it has, finds a provider, and
@@ -1543,7 +1543,7 @@ type ScopeDefinition struct {
 	Group       ScopeGroup `json:"group"`       // Category for grouping
 	// SignInOnly: only the account holder's own sign-in (browser session,
 	// CLI login) holds it. No API key, workspace key, OAuth token, bound or
-	// grant session can be granted it or pass a check for it.
+	// grant session holds it (an own app's attested token: the account ones).
 	SignInOnly bool `json:"sign_in_only,omitempty"`
 	// NotForApps: an app's OAuth token, a bound session or a grant never
 	// holds it, whatever it was granted; the person's sign-in and API keys
@@ -1607,7 +1607,7 @@ type ScopesResponse struct {
 	// AccountScopes are the account holder's own scopes (approvals,
 	// profile and sessions, keys, billing writes) a sign-in may be approved
 	// for: the device approval page offers them as their own section. No
-	// key or app is ever granted one.
+	// key is granted one, nor any app but the platform's own (attested).
 	AccountScopes []ScopeDefinition `json:"account_scopes"`
 	// AccountGroups are the groups AccountScopes fall in, so the page labels
 	// them the way it labels Groups.
@@ -3092,6 +3092,8 @@ type ChatAgentDTO struct {
 	Agent          *AgentDTO        `json:"agent,omitempty"`
 	AgentVersionID string           `json:"agent_version_id"`
 	AgentVersion   *AgentVersionDTO `json:"agent_version,omitempty"`
+	// AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+	AgentDraftID string `json:"agent_draft_id,omitempty"`
 }
 
 // ChatDTO for API responses
@@ -3112,8 +3114,12 @@ type ChatDTO struct {
 	Agent          *AgentDTO        `json:"agent,omitempty"`
 	AgentVersionID *string          `json:"agent_version_id,omitempty"`
 	AgentVersion   *AgentVersionDTO `json:"agent_version,omitempty"`
-	Name           string           `json:"name"`
-	Description    string           `json:"description"`
+	// AgentDraftID is the chat's own draft of its agent, when its config
+	// was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+	// on the draft while AgentVersionID is the same id.
+	AgentDraftID *string `json:"agent_draft_id,omitempty"`
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
 	// ChatMessages is left out when the messages were not loaded. The chat
 	// endpoints do not load them; read them from GET /chats/{id}/messages.
 	// An absent field says nothing about whether the chat has messages.
@@ -7793,6 +7799,11 @@ type SDKTypes struct {
 	_deviceAuthInit DeviceAuthInitRequest
 	_deviceAuthResp DeviceAuthResponse
 	_deviceAuthPoll DeviceAuthPollResponse
+	// An app's browser panel signed in from its OAuth token (web handoff)
+	_webHandoffReq        WebHandoffRequest
+	_webHandoffResp       WebHandoffResponse
+	_webHandoffRedeemReq  WebHandoffRedeemRequest
+	_webHandoffRedeemResp WebHandoffRedeemResponse
 	// Admin elevation of a CLI login (belt admin elevate)
 	_adminElevateReq    AdminElevateRequest
 	_adminElevateResp   AdminElevateResponse
@@ -9783,6 +9794,39 @@ type VaultDTO struct {
 	// to fetch both collections to render a summary.
 	CredentialCount int `json:"credential_count"`
 	SecretCount     int `json:"secret_count"`
+}
+
+// --------------------
+// source: web_handoff.go
+// --------------------
+
+// WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+// an app signed in with OAuth (maku) gives its browser panel a web session
+// from its access token.
+type WebHandoffRequest struct {
+	// RedirectTo is where the panel lands once signed in: a path on the
+	// app, or a URL on it. Empty or refused: the app's home.
+	RedirectTo string `json:"redirect_to,omitempty"`
+}
+
+// WebHandoffResponse is a handoff code and the app URL that redeems it.
+// Open URL as it is in the panel: it carries the code in its fragment. The
+// code is single use and lapses at ExpiresAt (a minute).
+type WebHandoffResponse struct {
+	Code      string    `json:"code"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// WebHandoffRedeemRequest redeems a handoff code (POST
+// /auth/web-handoff/redeem, from the app's /auth/handoff page).
+type WebHandoffRedeemRequest struct {
+	Code string `json:"code"`
+}
+
+// WebHandoffRedeemResponse is where the signed-in panel goes next.
+type WebHandoffRedeemResponse struct {
+	RedirectTo string `json:"redirect_to"`
 }
 
 // --------------------
