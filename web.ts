@@ -99,7 +99,7 @@ export interface InternalToolsConfig {
    * command as a background job (the background argument of its agent
    * tools, app tools and remote_exec) and gives it job_list, job_output,
    * job_message and job_stop. Only in a chat a person started in the
-   * app, for its top-level agent. Opt-in.
+   * app, for its top-level agent. On unless set to false.
    */
   jobs?: boolean;
   /**
@@ -2650,7 +2650,7 @@ export interface ScopeDefinition {
   /**
    * SignInOnly: only the account holder's own sign-in (browser session,
    * CLI login) holds it. No API key, workspace key, OAuth token, bound or
-   * grant session can be granted it or pass a check for it.
+   * grant session holds it (an own app's attested token: the account ones).
    */
   sign_in_only?: boolean;
   /**
@@ -2731,7 +2731,7 @@ export interface ScopesResponse {
    * AccountScopes are the account holder's own scopes (approvals,
    * profile and sessions, keys, billing writes) a sign-in may be approved
    * for: the device approval page offers them as their own section. No
-   * key or app is ever granted one.
+   * key is granted one, nor any app but the platform's own (attested).
    */
   account_scopes: ScopeDefinition[];
   /**
@@ -4235,6 +4235,10 @@ export interface ChatAgentDTO {
   agent?: AgentDTO;
   agent_version_id: string;
   agent_version?: AgentVersionDTO;
+  /**
+   * AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+   */
+  agent_draft_id?: string;
 }
 /**
  * ChatDTO for API responses
@@ -4255,6 +4259,12 @@ export interface ChatDTO extends BaseModelDTO, PermissionModelDTO, ProjectModelD
   agent?: AgentDTO;
   agent_version_id?: string;
   agent_version?: AgentVersionDTO;
+  /**
+   * AgentDraftID is the chat's own draft of its agent, when its config
+   * was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+   * on the draft while AgentVersionID is the same id.
+   */
+  agent_draft_id?: string;
   name: string;
   description: string;
   /**
@@ -13776,6 +13786,41 @@ export interface VoucherRedemptionDTO extends BaseModelDTO {
 }
 export interface ExportVoucherCodesResponse {
   codes: string[];
+}
+/**
+ * WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+ * an app signed in with OAuth (maku) gives its browser panel a web session
+ * from its access token.
+ */
+export interface WebHandoffRequest {
+  /**
+   * RedirectTo is where the panel lands once signed in: a path on the
+   * app, or a URL on it. Empty or refused: the app's home.
+   */
+  redirect_to?: string;
+}
+/**
+ * WebHandoffResponse is a handoff code and the app URL that redeems it.
+ * Open URL as it is in the panel: it carries the code in its fragment. The
+ * code is single use and lapses at ExpiresAt (a minute).
+ */
+export interface WebHandoffResponse {
+  code: string;
+  url: string;
+  expires_at: string /* RFC3339 */;
+}
+/**
+ * WebHandoffRedeemRequest redeems a handoff code (POST
+ * /auth/web-handoff/redeem, from the app's /auth/handoff page).
+ */
+export interface WebHandoffRedeemRequest {
+  code: string;
+}
+/**
+ * WebHandoffRedeemResponse is where the signed-in panel goes next.
+ */
+export interface WebHandoffRedeemResponse {
+  redirect_to: string;
 }
 /**
  * Widget is an A2UI surface stored on a ToolInvocation.

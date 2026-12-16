@@ -30,7 +30,7 @@ class InternalToolsConfig(TypedDict, total=False):
     # command as a background job (the background argument of its agent
     # tools, app tools and remote_exec) and gives it job_list, job_output,
     # job_message and job_stop. Only in a chat a person started in the
-    # app, for its top-level agent. Opt-in.
+    # app, for its top-level agent. On unless set to false.
     jobs: Optional[bool]
     # Credentials offers credentials_search and credentials_ask: the agent
     # reads which logins the person running it has, finds a provider, and
@@ -840,7 +840,7 @@ class ScopeDefinition(TypedDict, total=False):
     group: ScopeGroup
     # SignInOnly: only the account holder's own sign-in (browser session,
     # CLI login) holds it. No API key, workspace key, OAuth token, bound or
-    # grant session can be granted it or pass a check for it.
+    # grant session holds it (an own app's attested token: the account ones).
     sign_in_only: bool
     # NotForApps: an app's OAuth token, a bound session or a grant never
     # holds it, whatever it was granted; the person's sign-in and API keys
@@ -889,7 +889,7 @@ class ScopesResponse(TypedDict, total=False):
     # AccountScopes are the account holder's own scopes (approvals,
     # profile and sessions, keys, billing writes) a sign-in may be approved
     # for: the device approval page offers them as their own section. No
-    # key or app is ever granted one.
+    # key is granted one, nor any app but the platform's own (attested).
     account_scopes: List[ScopeDefinition]
     # AccountGroups are the groups AccountScopes fall in, so the page labels
     # them the way it labels Groups.
@@ -1506,6 +1506,8 @@ class ChatAgentDTO(TypedDict, total=False):
     agent: Optional[AgentDTO]
     agent_version_id: str
     agent_version: Optional[AgentVersionDTO]
+    # AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+    agent_draft_id: str
 
 # ChatLastMessageDTO is a chat's latest message as a chat list shows it:
 # who wrote it (user or assistant), the start of its text on one line, and
@@ -3667,6 +3669,31 @@ class VariableListResponse(TypedDict, total=False):
     next_cursor: str
     has_next: bool
     items_per_page: int
+
+# WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+# an app signed in with OAuth (maku) gives its browser panel a web session
+# from its access token.
+class WebHandoffRequest(TypedDict, total=False):
+    # RedirectTo is where the panel lands once signed in: a path on the
+    # app, or a URL on it. Empty or refused: the app's home.
+    redirect_to: str
+
+# WebHandoffResponse is a handoff code and the app URL that redeems it.
+# Open URL as it is in the panel: it carries the code in its fragment. The
+# code is single use and lapses at ExpiresAt (a minute).
+class WebHandoffResponse(TypedDict, total=False):
+    code: str
+    url: str
+    expires_at: str
+
+# WebHandoffRedeemRequest redeems a handoff code (POST
+# /auth/web-handoff/redeem, from the app's /auth/handoff page).
+class WebHandoffRedeemRequest(TypedDict, total=False):
+    code: str
+
+# WebHandoffRedeemResponse is where the signed-in panel goes next.
+class WebHandoffRedeemResponse(TypedDict, total=False):
+    redirect_to: str
 
 # A2UIComponent is the universal component representation.
 # Children are string IDs (flat adjacency list), not nested objects.
@@ -6084,6 +6111,10 @@ class ChatDTO(BaseModelDTO, PermissionModelDTO, ProjectModelDTO, TypedDict, tota
     agent: Optional[AgentDTO]
     agent_version_id: Optional[str]
     agent_version: Optional[AgentVersionDTO]
+    # AgentDraftID is the chat's own draft of its agent, when its config
+    # was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+    # on the draft while AgentVersionID is the same id.
+    agent_draft_id: Optional[str]
     name: str
     description: str
     # ChatMessages is left out when the messages were not loaded. The chat
