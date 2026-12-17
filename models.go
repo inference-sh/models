@@ -3084,6 +3084,27 @@ type ChatStrictnessDTO struct {
 	Effective ChatStrictness `json:"effective"`
 }
 
+// ChatAgentConfigImpact is what changing a chat's agent config to a given
+// one would cost the chat (POST /chats/{id}/agent/config/impact), worked out
+// from the request its next model call would send.
+type ChatAgentConfigImpact struct {
+	// ModelChanged: the new config runs another model (app).
+	ModelChanged bool `json:"model_changed"`
+	// CacheWarm: the chat's last reply was written moments ago, within the
+	// prompt cache's lifetime, on the config it runs on now.
+	CacheWarm bool `json:"cache_warm"`
+	// CacheLost: the cache is warm and the new config sends another prefix
+	// (model, system prompt or tools), so the next reply reads the whole
+	// conversation again at the uncached price.
+	CacheLost bool `json:"cache_lost"`
+	// ThinkingLost: earlier replies carry saved thinking from a model the
+	// new config does not run, which is not sent to it.
+	ThinkingLost bool `json:"thinking_lost"`
+	// CompactionNeeded: the conversation is past the new model's compaction
+	// point, so its next turn starts by summarizing.
+	CompactionNeeded bool `json:"compaction_needed"`
+}
+
 // ChatAgentDTO is what POST /chats/{id}/agent answers with: the agent the
 // chat now runs on. A client merges it into the chat it holds.
 type ChatAgentDTO struct {
@@ -4700,6 +4721,11 @@ const (
 	// Clients stop viewing as the team on it.
 	ErrorCodeImpersonationReasonRequired ErrorCode = "impersonation_reason_required"
 	ErrorCodeMCPAuthExpired              ErrorCode = "mcp_auth_expired"
+	// ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
+	// its login for want of a scope (RFC 6750 insufficient_scope). The
+	// meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
+	// them to the login (POST /credentials/{provider}/scopes) mends it.
+	ErrorCodeMCPInsufficientScope ErrorCode = "mcp_insufficient_scope"
 	// Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
 	// platform admin's credential that carries no admin power reached an
 	// admin route; a CLI login gets it by elevating. CLISessionRequired
@@ -4855,6 +4881,18 @@ type VisibilityNotAllowedMeta struct {
 // credential does not hold. The detail says what would hold it.
 type ScopeRefusedMeta struct {
 	RequiredScope Scope `json:"required_scope"`
+}
+
+// MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
+// the server, the login provider to add scopes on, the scopes the server's
+// challenge asked for and its own explanation. Adding scopes re-authorizes
+// what the login holds along with these, so nothing held is lost.
+type MCPInsufficientScopeMeta struct {
+	Server      string   `json:"server"`
+	Provider    string   `json:"provider"`
+	Identifier  string   `json:"identifier,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Description string   `json:"description,omitempty"`
 }
 
 // PaymentMethodRequiredMeta is the meta of a payment_method_required error.
@@ -6826,6 +6864,10 @@ type KnowledgeCreateRequest struct {
 	Lifecycle   KnowledgeLifecycle `json:"lifecycle,omitempty"`
 	// Version content (inline — creates first version)
 	Version *KnowledgeVersionInput `json:"version,omitempty"`
+	// CreateOnly refuses a name already taken in the namespace: the request
+	// answers 409 name_conflict and the existing entry is left as it is.
+	// Without it, a taken name gets a new version of that entry.
+	CreateOnly bool `json:"create_only,omitempty"`
 }
 
 // KnowledgeVersionInput is the input shape for creating/updating a knowledge version.
@@ -7004,6 +7046,10 @@ const (
 	// login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
 	// sandbox credentials request <provider>).
 	SetupActionRequestGrant SetupActionType = "request_grant"
+	// SetupActionUpgradePlan: the requirement is met on a higher plan
+	// (Resource names the plan feature, e.g. feature:byok). The web app
+	// opens its upgrade dialog for Resource.
+	SetupActionUpgradePlan SetupActionType = "upgrade_plan"
 )
 
 // SetupAction provides actionable info for resolving a missing requirement
@@ -7019,6 +7065,8 @@ type SetupAction struct {
 	// ProviderWebsite is where the logo of a provider the platform does not
 	// list comes from; sent back when the keys are saved.
 	ProviderWebsite string `json:"provider_website,omitempty"`
+	// Resource is the plan feature an upgrade_plan action unlocks.
+	Resource EntitlementResource `json:"resource,omitempty"`
 	// Instructions tell a person how to get what the provider
 	// asks for (markdown, links allowed).
 	Instructions string `json:"instructions,omitempty"`
@@ -7237,6 +7285,10 @@ type StopSandboxRequest struct {
 	// running end, or after a grace of 2 minutes with them still running
 	// (status_reason says which it waits for).
 	Force bool `json:"force,omitempty"`
+	// KeepDisk, when set, changes the sandbox's keep_disk as PATCH does,
+	// before the stop: true keeps the disk across this stop and later
+	// ones, false drops it (also when the sandbox is stopped already).
+	KeepDisk *bool `json:"keep_disk,omitempty"`
 }
 
 // CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
@@ -7270,6 +7322,11 @@ type CreateSandboxRequest struct {
 	// (INF-1251). Sizes left at zero take the snapshot's; the disk is never
 	// smaller than the snapshot's.
 	FromSnapshotID string `json:"from_snapshot_id,omitempty"`
+	// KeepDisk keeps the disk across a stop: the engine keeps it for 7
+	// days after the stop, and the next start goes back to it. Unset
+	// (false): a stop drops the disk, and the next start begins on a new
+	// one from the image, with the same id and remote.
+	KeepDisk bool `json:"keep_disk,omitempty"`
 	// APIScopes is the inference.sh access the box gets beyond running
 	// its remote: reads, apps:execute, files:write and apps:write, cut to
 	// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -7284,6 +7341,9 @@ type UpdateSandboxRequest struct {
 	// IdleTimeoutSeconds is as in CreateSandboxRequest. Changing it counts
 	// as activity.
 	IdleTimeoutSeconds *int `json:"idle_timeout_seconds,omitempty"`
+	// KeepDisk is as in CreateSandboxRequest. Set false on a stopped
+	// sandbox, the disk its engine keeps is dropped.
+	KeepDisk *bool `json:"keep_disk,omitempty"`
 }
 
 // SandboxCredentialMode is when a sandbox's login is given to its box.
@@ -7337,6 +7397,9 @@ type SandboxDTO struct {
 	// drop it sooner when its host runs short of disk.
 	DiskKept      bool       `json:"disk_kept"`
 	DiskKeptUntil *time.Time `json:"disk_kept_until,omitempty"`
+	// KeepDisk: a stop keeps the disk (DiskKept). False: a stop drops it,
+	// and the next start begins on a new disk from the image.
+	KeepDisk bool `json:"keep_disk"`
 	// IdleTimeoutSeconds stops the running box this long after
 	// LastActivityAt; 0 never does.
 	IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
@@ -7522,6 +7585,8 @@ type ForkSandboxRequest struct {
 	// IdleTimeoutSeconds is as in CreateSandboxRequest; unset takes the
 	// source's.
 	IdleTimeoutSeconds *int `json:"idle_timeout_seconds,omitempty"`
+	// KeepDisk is as in CreateSandboxRequest; unset takes the source's.
+	KeepDisk *bool `json:"keep_disk,omitempty"`
 	// KeepSnapshot keeps the fork's snapshot as one of the workspace's
 	// (listed, deleted by hand). Unset, it is deleted once every fork has
 	// started or failed.
@@ -7741,6 +7806,7 @@ type SDKTypes struct {
 	_chatProject        ChatProjectRequest
 	_chatStrictnessDTO  ChatStrictnessDTO
 	_chatAgentDTO       ChatAgentDTO
+	_chatAgentImpact    ChatAgentConfigImpact
 	_chatMsg            ChatMessageDTO
 	_graphNode          GraphNodeDTO
 	_createAgent        CreateAgentRequest
@@ -7853,6 +7919,7 @@ type SDKTypes struct {
 	_teamRoleRequiredMeta  TeamRoleRequiredMeta
 	_publishQuarantined    PublishQuarantinedMeta
 	_scopeRefusedMeta      ScopeRefusedMeta
+	_mcpInsufficientScope  MCPInsufficientScopeMeta
 	_paymentMethodReqdMeta PaymentMethodRequiredMeta
 	_inOtherWorkspaceMeta  InOtherWorkspaceMeta
 	_staffViewAvailable    StaffViewAvailableMeta
