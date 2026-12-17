@@ -1484,11 +1484,58 @@ export interface DeviceAuthPollResponse {
    */
   admin_until?: string /* RFC3339 */;
   /**
+   * GrantedScopes is set when a scope grant (POST /device/auth/grant) was
+   * approved: the scopes the CLI login that asked now holds besides what
+   * it held. No credential comes with it.
+   */
+  granted_scopes?: Scope[];
+  /**
    * Interval is the polling interval in seconds the device is now held
    * to, set with status slow_down (RFC 8628 3.5: each one raises it by
    * five seconds).
    */
   interval?: number /* int */;
+}
+export interface DeviceAuthApproveRequest {
+  code: string;
+  team_id: string;
+  scopes?: Scope[];
+  expires_in?: number /* int */; // session/key TTL in seconds (default: 30 days)
+  /**
+   * TypedCode is the user code as the person typed it from the device's
+   * screen. Required unless the code's proximity is same_network
+   * (DeviceAuthCodeInfo.Proximity): the code in the link they opened
+   * does not show they hold the device.
+   */
+  typed_code?: string;
+}
+export interface DeviceAuthApproveResponse {
+  success: boolean;
+  message?: string;
+  claim_code?: string;
+  /**
+   * AdminUntil is when the admin elevation just granted ends (elevation
+   * requests only).
+   */
+  admin_until?: string /* RFC3339 */;
+  /**
+   * GrantedScopes is what a scope grant just added to the CLI login
+   * (scope_grant codes only).
+   */
+  granted_scopes?: Scope[];
+}
+/**
+ * DeviceAuthDenyRequest is the body of POST /device/auth/deny: the person
+ * refuses a scope grant code (kind scope_grant) of their own CLI login.
+ */
+export interface DeviceAuthDenyRequest {
+  code: string;
+}
+/**
+ * DeviceAuthDenyResponse is POST /device/auth/deny.
+ */
+export interface DeviceAuthDenyResponse {
+  denied: boolean;
 }
 export interface DeviceAuthClaimRequest {
   code: string;
@@ -1517,6 +1564,144 @@ export interface SessionTokenResponse {
   expires_at: string /* RFC3339 */;
   scopes?: Scope[];
 }
+export interface DeviceAuthCodeInfo {
+  user_code: string;
+  expires_at: string /* RFC3339 */;
+  valid: boolean;
+  status: DeviceAuthStatus;
+  /**
+   * Kind is what approving the code does: sign a device in ("login"),
+   * grant admin access to a CLI login that is already signed in
+   * ("admin_elevation"), or add scopes to one ("scope_grant"). Only shown
+   * to the account the code is for.
+   */
+  kind?: DeviceAuthKind;
+  /**
+   * AdminTTLSeconds is how long the elevation lasts from approval
+   * (admin_elevation only).
+   */
+  admin_ttl_seconds?: number /* int */;
+  /**
+   * Device is the device that started the code, as the server recorded
+   * it at the start; for admin_elevation, the CLI login the elevation
+   * would apply to (shown only to the account that asked). Pending codes
+   * only.
+   */
+  device?: DeviceAuthDeviceInfo;
+  /**
+   * Proximity compares where the code was started with the request
+   * reading it (pending codes only). Unless it is same_network,
+   * approving takes the code typed from the device's screen
+   * (DeviceAuthApproveRequest.TypedCode).
+   */
+  proximity?: DeviceAuthProximity;
+  /**
+   * Scopes are the resource scopes the device asked for when it started
+   * (the scope parameter of /oauth/device_authorization). An approval
+   * grants at most these; empty when it named none. For a scope_grant,
+   * the scopes asked for (RequestedScopes).
+   */
+  scopes?: Scope[];
+  /**
+   * CurrentScopes is what the CLI login a scope_grant would widen holds
+   * now (its approved list), and RequestedScopes what the grant adds
+   * (scope_grant only, shown only to the account the login is). An
+   * approval may grant a subset of RequestedScopes
+   * (DeviceAuthApproveRequest.Scopes), never more.
+   */
+  current_scopes?: Scope[];
+  requested_scopes?: Scope[];
+  /**
+   * Login is the CLI login a scope_grant would widen (scope_grant only,
+   * shown only to the account the login is).
+   */
+  login?: DeviceAuthLoginInfo;
+}
+/**
+ * DeviceAuthLoginInfo describes an existing CLI login on the approval
+ * page of a scope grant.
+ */
+export interface DeviceAuthLoginInfo {
+  /**
+   * ID is the login's session id (as GET /auth/sessions lists it).
+   */
+  id: string;
+  /**
+   * Name is a label for the login: its client and system ("belt on
+   * linux"). Logins carry no name of their own.
+   */
+  name: string;
+  /**
+   * Device is the system the login signed in from (its OS, else its
+   * client).
+   */
+  device?: string;
+  created_at: string /* RFC3339 */;
+  /**
+   * LastUsedAt is when the login last made a request. Sessions do not
+   * record it yet, so it is always empty for now.
+   */
+  last_used_at?: string /* RFC3339 */;
+  /**
+   * Place is where the login signed in from ("Berlin, Germany").
+   */
+  place?: string;
+}
+/**
+ * DeviceAuthProximity is where a device code was started relative to the
+ * request approving it, from the two addresses and their geo lookup.
+ */
+export type DeviceAuthProximity = "same_network" | "same_country" | "different" | "unknown";
+/**
+ * DeviceAuthProximitySameNetwork: the same address block (IPv4 /24,
+ * IPv6 /64).
+ */
+export const DeviceAuthProximitySameNetwork: DeviceAuthProximity = "same_network";
+/**
+ * DeviceAuthProximitySameCountry: another network in the same country.
+ */
+export const DeviceAuthProximitySameCountry: DeviceAuthProximity = "same_country";
+/**
+ * DeviceAuthProximityDifferent: another country.
+ */
+export const DeviceAuthProximityDifferent: DeviceAuthProximity = "different";
+/**
+ * DeviceAuthProximityUnknown: another network whose country either
+ * side's lookup could not tell.
+ */
+export const DeviceAuthProximityUnknown: DeviceAuthProximity = "unknown";
+/**
+ * DeviceAuthKind is what approving a device code does.
+ */
+export type DeviceAuthKind = "login" | "admin_elevation" | "scope_grant";
+export const DeviceAuthKindLogin: DeviceAuthKind = "login";
+export const DeviceAuthKindAdminElevation: DeviceAuthKind = "admin_elevation";
+/**
+ * DeviceAuthKindScopeGrant: approving adds scopes to a CLI login that
+ * is already signed in (POST /device/auth/grant).
+ */
+export const DeviceAuthKindScopeGrant: DeviceAuthKind = "scope_grant";
+/**
+ * DeviceAuthDeviceInfo describes the device that started a device code:
+ * recorded at the start for a login, the CLI login for an elevation.
+ */
+export interface DeviceAuthDeviceInfo {
+  /**
+   * Client and ClientVersion are the starting device's product, from its
+   * user agent's RFC 7231 product token ("belt", "1.22.1").
+   */
+  client?: string;
+  client_version?: string;
+  os?: string;
+  /**
+   * Browser is the CLI login's client (admin_elevation only).
+   */
+  browser?: string;
+  ip?: string;
+  city?: string;
+  country?: string;
+  created_at: string /* RFC3339 */;
+}
 /**
  * AdminElevateRequest is the body of POST /device/auth/elevate: a platform
  * admin's CLI login asking to carry admin power for TTLSeconds (default one
@@ -1537,6 +1722,36 @@ export interface AdminElevateResponse {
   expires_in: number /* int */;
   interval: number /* int */;
   ttl_seconds: number /* int */;
+}
+/**
+ * ScopeGrantRequest is the body of POST /device/auth/grant: the caller's
+ * CLI login asks its owner to add Scopes to it.
+ */
+export interface ScopeGrantRequest {
+  scopes: Scope[];
+}
+/**
+ * ScopeGrantResponse is a pending scope grant: the owner approves UserCode
+ * at ApproveURL in their browser and the CLI polls PollURL, whose answer
+ * says approved (with granted_scopes) and carries no credential.
+ * RequestedScopes is what was asked for less what the login already holds.
+ */
+export interface ScopeGrantResponse {
+  user_code: string;
+  device_code: string;
+  poll_url: string;
+  approve_url: string;
+  expires_in: number /* int */;
+  interval: number /* int */;
+  requested_scopes: Scope[];
+}
+/**
+ * ApiKeyScopeGrantRequest is the body of POST /apikeys/{id}/scopes: the
+ * scopes to add to the key. Scopes it already holds are left as they are;
+ * nothing is ever taken away.
+ */
+export interface ApiKeyScopeGrantRequest {
+  add: Scope[];
 }
 /**
  * AdminElevationStatus is GET /device/auth/elevate: whether the calling
@@ -6516,6 +6731,7 @@ export type ErrorCode =
   | "already_entitled"
   | "request_open"
   | "nothing_to_invoice"
+  | "nothing_to_grant"
   | "invalid_code"
   | "already_processed"
   | "expired"
@@ -6776,6 +6992,12 @@ export const ErrorCodeRequestOpen: ErrorCode = "request_open";
  */
 export const ErrorCodeNothingToInvoice: ErrorCode = "nothing_to_invoice";
 /**
+ * ErrorCodeNothingToGrant (400): a scope grant (POST /device/auth/grant,
+ * POST /apikeys/{id}/scopes) asked only for scopes the credential
+ * already holds.
+ */
+export const ErrorCodeNothingToGrant: ErrorCode = "nothing_to_grant";
+/**
  * Authorization codes (device sign-in, admin elevation) (400): the code
  * is unknown, already approved or denied, or past its expiry.
  */
@@ -6875,6 +7097,13 @@ export interface VisibilityNotAllowedMeta {
  */
 export interface ScopeRefusedMeta {
   required_scope: Scope;
+  /**
+   * APIKeyID is the id of the API key the request was made with, when it
+   * was one and the scope is one a key may hold (insufficient_scope): its
+   * holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
+   * for another credential.
+   */
+  api_key_id?: string;
 }
 /**
  * MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
@@ -9698,6 +9927,13 @@ export interface OAuthAuthorizeInfoResponse {
   step_up_required: boolean;
   step_up_action?: StepUpAction;
   step_up_target?: string;
+  /**
+   * AlreadyGranted is the part of Scopes the caller already granted this
+   * client, for this team, with a grant that is still live: the consent
+   * page shows those as already granted and the rest as new. Empty for a
+   * client with no live grant.
+   */
+  already_granted?: Scope[];
 }
 /**
  * OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -10083,6 +10319,13 @@ export interface WsSandboxStopPayload {
   sandbox_id: string;
   generation: number /* int64 */; // 0 stops whatever generation runs (orphan sweep)
   grace_seconds: number /* int */;
+  /**
+   * DiscardDisk: the stop deletes the box's disk instead of keeping it
+   * (a sandbox that does not keep its disk, KeepDisk false). An engine
+   * that did says so on the stopped status (DiskDiscarded); one that
+   * predates it ignores it and keeps the disk.
+   */
+  discard_disk?: boolean;
 }
 /**
  * WsSandboxStatusPayload is sandbox_status, engine to API, sent on every
@@ -10098,6 +10341,12 @@ export interface WsSandboxStatusPayload {
    * Reason is why a failed box failed, when it is one the API acts on.
    */
   reason?: SandboxBoxReason;
+  /**
+   * DiskDiscarded, of a box that ended on a stop asked with DiscardDisk:
+   * the engine deleted its disk, so it keeps none of the sandbox. False
+   * when it kept the disk (it could not delete it, or predates it).
+   */
+  disk_discarded?: boolean;
   /**
    * Image is the box's image manifest (/etc/inference/sandbox.json, the
    * image's own account of its OS, user, sudo and tools), sent with
@@ -17839,7 +18088,9 @@ export type StepUpAction =
   | "admin_sensitive"
   | "team_member_change"
   | "team_sso_change"
-  | "run_scope_grant";
+  | "run_scope_grant"
+  | "scope_grant_approve"
+  | "apikey_scope_grant";
 /**
  * StepUpExport: request an account data export, or a download link.
  */
@@ -17912,6 +18163,16 @@ export const StepUpTeamSSOChange: StepUpAction = "team_sso_change";
  * run|scope).
  */
 export const StepUpRunScopeGrant: StepUpAction = "run_scope_grant";
+/**
+ * StepUpScopeGrantApprove: approve a scope grant of one of the
+ * person's CLI logins, adding scopes to it (target: code|scopes).
+ */
+export const StepUpScopeGrantApprove: StepUpAction = "scope_grant_approve";
+/**
+ * StepUpAPIKeyScopeGrant: add scopes to an API key (target:
+ * key|scopes).
+ */
+export const StepUpAPIKeyScopeGrant: StepUpAction = "apikey_scope_grant";
 /**
  * TeamMemberAddOutcome is what adding an existing account to a team by email
  * did (POST /teams/{id}/members, POST /orgs/{id}/admins).
