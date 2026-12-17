@@ -925,10 +925,25 @@ type DeviceAuthPollResponse struct {
 	// CLI login that asked now carries admin power until then. No
 	// credential comes with it.
 	AdminUntil *time.Time `json:"admin_until,omitempty"`
+	// GrantedScopes is set when a scope grant (POST /device/auth/grant) was
+	// approved: the scopes the CLI login that asked now holds besides what
+	// it held. No credential comes with it.
+	GrantedScopes []Scope `json:"granted_scopes,omitempty"`
 	// Interval is the polling interval in seconds the device is now held
 	// to, set with status slow_down (RFC 8628 3.5: each one raises it by
 	// five seconds).
 	Interval int `json:"interval,omitempty"`
+}
+
+// DeviceAuthDenyRequest is the body of POST /device/auth/deny: the person
+// refuses a scope grant code (kind scope_grant) of their own CLI login.
+type DeviceAuthDenyRequest struct {
+	Code string `json:"code"`
+}
+
+// DeviceAuthDenyResponse is POST /device/auth/deny.
+type DeviceAuthDenyResponse struct {
+	Denied bool `json:"denied"`
 }
 
 type DeviceAuthClaimRequest struct {
@@ -973,6 +988,33 @@ type AdminElevateResponse struct {
 	ExpiresIn  int    `json:"expires_in"`
 	Interval   int    `json:"interval"`
 	TTLSeconds int    `json:"ttl_seconds"`
+}
+
+// ScopeGrantRequest is the body of POST /device/auth/grant: the caller's
+// CLI login asks its owner to add Scopes to it.
+type ScopeGrantRequest struct {
+	Scopes []Scope `json:"scopes"`
+}
+
+// ScopeGrantResponse is a pending scope grant: the owner approves UserCode
+// at ApproveURL in their browser and the CLI polls PollURL, whose answer
+// says approved (with granted_scopes) and carries no credential.
+// RequestedScopes is what was asked for less what the login already holds.
+type ScopeGrantResponse struct {
+	UserCode        string  `json:"user_code"`
+	DeviceCode      string  `json:"device_code"`
+	PollURL         string  `json:"poll_url"`
+	ApproveURL      string  `json:"approve_url"`
+	ExpiresIn       int     `json:"expires_in"`
+	Interval        int     `json:"interval"`
+	RequestedScopes []Scope `json:"requested_scopes"`
+}
+
+// ApiKeyScopeGrantRequest is the body of POST /apikeys/{id}/scopes: the
+// scopes to add to the key. Scopes it already holds are left as they are;
+// nothing is ever taken away.
+type ApiKeyScopeGrantRequest struct {
+	Add []Scope `json:"add"`
 }
 
 // AdminElevationStatus is GET /device/auth/elevate: whether the calling
@@ -4801,6 +4843,10 @@ const (
 	// that owes nothing beyond its open invoices (GET /admin/invoices/preview
 	// shows the due amount).
 	ErrorCodeNothingToInvoice ErrorCode = "nothing_to_invoice"
+	// ErrorCodeNothingToGrant (400): a scope grant (POST /device/auth/grant,
+	// POST /apikeys/{id}/scopes) asked only for scopes the credential
+	// already holds.
+	ErrorCodeNothingToGrant ErrorCode = "nothing_to_grant"
 	// Authorization codes (device sign-in, admin elevation) (400): the code
 	// is unknown, already approved or denied, or past its expiry.
 	ErrorCodeInvalidCode      ErrorCode = "invalid_code"
@@ -4881,6 +4927,11 @@ type VisibilityNotAllowedMeta struct {
 // credential does not hold. The detail says what would hold it.
 type ScopeRefusedMeta struct {
 	RequiredScope Scope `json:"required_scope"`
+	// APIKeyID is the id of the API key the request was made with, when it
+	// was one and the scope is one a key may hold (insufficient_scope): its
+	// holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
+	// for another credential.
+	APIKeyID string `json:"api_key_id,omitempty"`
 }
 
 // MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
@@ -6927,6 +6978,11 @@ type OAuthAuthorizeInfoResponse struct {
 	StepUpRequired bool         `json:"step_up_required"`
 	StepUpAction   StepUpAction `json:"step_up_action,omitempty"`
 	StepUpTarget   string       `json:"step_up_target,omitempty"`
+	// AlreadyGranted is the part of Scopes the caller already granted this
+	// client, for this team, with a grant that is still live: the consent
+	// page shows those as already granted and the rest as new. Empty for a
+	// client with no live grant.
+	AlreadyGranted []Scope `json:"already_granted,omitempty"`
 }
 
 // OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -7214,6 +7270,11 @@ type WsSandboxStopPayload struct {
 	SandboxID    string `json:"sandbox_id"`
 	Generation   int64  `json:"generation"` // 0 stops whatever generation runs (orphan sweep)
 	GraceSeconds int    `json:"grace_seconds"`
+	// DiscardDisk: the stop deletes the box's disk instead of keeping it
+	// (a sandbox that does not keep its disk, KeepDisk false). An engine
+	// that did says so on the stopped status (DiskDiscarded); one that
+	// predates it ignores it and keeps the disk.
+	DiscardDisk bool `json:"discard_disk,omitempty"`
 }
 
 // WsSandboxStatusPayload is sandbox_status, engine to API, sent on every
@@ -7226,6 +7287,10 @@ type WsSandboxStatusPayload struct {
 	Error      string          `json:"error,omitempty"` // redacted, short
 	// Reason is why a failed box failed, when it is one the API acts on.
 	Reason SandboxBoxReason `json:"reason,omitempty"`
+	// DiskDiscarded, of a box that ended on a stop asked with DiscardDisk:
+	// the engine deleted its disk, so it keeps none of the sandbox. False
+	// when it kept the disk (it could not delete it, or predates it).
+	DiskDiscarded bool `json:"disk_discarded,omitempty"`
 	// Image is the box's image manifest (/etc/inference/sandbox.json, the
 	// image's own account of its OS, user, sudo and tools), sent with
 	// running. Absent from an engine that does not read it, or for an
@@ -7875,6 +7940,12 @@ type SDKTypes struct {
 	_adminElevateResp   AdminElevateResponse
 	_adminElevStatus    AdminElevationStatus
 	_adminElevationDrop AdminElevationDropResponse
+	// More scopes for an existing credential (belt auth grant, Add access)
+	_scopeGrantReq    ScopeGrantRequest
+	_scopeGrantResp   ScopeGrantResponse
+	_deviceAuthDeny   DeviceAuthDenyRequest
+	_deviceAuthDenied DeviceAuthDenyResponse
+	_apiKeyScopeGrant ApiKeyScopeGrantRequest
 	// Teams
 	_me               MeResponse // GET /me: current user and team
 	_pinsOrder        PinsOrderRequest
@@ -13330,7 +13401,7 @@ type StepUpAction string
 // Valid reports whether a is a step-up action.
 func (a StepUpAction) Valid() bool {
 	switch a {
-	case StepUpExport, StepUpDelete, StepUpFactorEnroll, StepUpFactorChange, StepUpDeviceApprove, StepUpAdminElevationApprove, StepUpOAuthApprove, StepUpAPIKeyCreate, StepUpSecretReveal, StepUpAdminSession, StepUpAdminSensitive, StepUpTeamMemberChange, StepUpTeamSSOChange, StepUpRunScopeGrant:
+	case StepUpExport, StepUpDelete, StepUpFactorEnroll, StepUpFactorChange, StepUpDeviceApprove, StepUpAdminElevationApprove, StepUpOAuthApprove, StepUpAPIKeyCreate, StepUpSecretReveal, StepUpAdminSession, StepUpAdminSensitive, StepUpTeamMemberChange, StepUpTeamSSOChange, StepUpRunScopeGrant, StepUpScopeGrantApprove, StepUpAPIKeyScopeGrant:
 		return true
 	}
 	return false
@@ -13352,6 +13423,10 @@ func (a StepUpAction) Warning() string {
 		return "this code lets someone add a person to your team or change their role. only enter it if you are doing that yourself."
 	case StepUpRunScopeGrant:
 		return "this code lets an agent that is running use more of your account. only enter it if you pressed allow on its request yourself."
+	case StepUpScopeGrantApprove:
+		return "this code gives a CLI login more access to your account. only enter it if you asked for it on your own device."
+	case StepUpAPIKeyScopeGrant:
+		return "this code gives an API key more access. only enter it if you are adding access to the key yourself."
 	}
 	return ""
 }
@@ -13387,6 +13462,10 @@ func (a StepUpAction) Label() string {
 		return "change a team's single sign-on"
 	case StepUpRunScopeGrant:
 		return "let a running agent use more of your access"
+	case StepUpScopeGrantApprove:
+		return "give a CLI login more access"
+	case StepUpAPIKeyScopeGrant:
+		return "give an API key more access"
 	}
 	return ""
 }
@@ -13436,6 +13515,12 @@ const (
 	// their scopes it was not started with, until it ends (target:
 	// run|scope).
 	StepUpRunScopeGrant StepUpAction = "run_scope_grant"
+	// StepUpScopeGrantApprove: approve a scope grant of one of the
+	// person's CLI logins, adding scopes to it (target: code|scopes).
+	StepUpScopeGrantApprove StepUpAction = "scope_grant_approve"
+	// StepUpAPIKeyScopeGrant: add scopes to an API key (target:
+	// key|scopes).
+	StepUpAPIKeyScopeGrant StepUpAction = "apikey_scope_grant"
 )
 
 // TeamMemberAddOutcome is what adding an existing account to a team by email
