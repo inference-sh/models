@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -28,12 +29,16 @@ type AffinityKey struct {
 	VersionID string  `json:"version_id"`
 	Setup     string  `json:"setup,omitempty"`
 	SessionID *string `json:"session_id,omitempty"`
+	// Owner is for whom the process works: an opaque keyed digest of the
+	// run's team, user, credentials and caller secrets (the API's
+	// scheduler affinityOwner). Another owner never reuses the process.
+	Owner string `json:"owner,omitempty"`
 }
 
 // FromTaskDTO creates an AffinityKey from a TaskDTO.
 // Usage: key := AffinityKey{}.FromTaskDTO(task)
 func (AffinityKey) FromTaskDTO(task *TaskDTO) AffinityKey {
-	key := AffinityKey{AppID: task.AppID, VersionID: task.AppVersionID, SessionID: task.SessionID}
+	key := AffinityKey{AppID: task.AppID, VersionID: task.AppVersionID, SessionID: task.SessionID, Owner: task.AffinityOwner}
 	if task.Setup != nil {
 		key.Setup = string(*task.Setup)
 	}
@@ -45,9 +50,9 @@ func (k AffinityKey) HasSession() bool {
 	return k.SessionID != nil && *k.SessionID != ""
 }
 
-// SameAs checks if two keys represent the same affinity (exact match including setup).
+// SameAs checks if two keys represent the same affinity (exact match including setup and owner).
 func (a AffinityKey) SameAs(b AffinityKey) bool {
-	return a.AppID == b.AppID && a.VersionID == b.VersionID && a.Setup == b.Setup && (a.SessionID == nil && b.SessionID == nil || a.SessionID != nil && b.SessionID != nil && *a.SessionID == *b.SessionID)
+	return a.AppID == b.AppID && a.VersionID == b.VersionID && a.Setup == b.Setup && a.Owner == b.Owner && (a.SessionID == nil && b.SessionID == nil || a.SessionID != nil && b.SessionID != nil && *a.SessionID == *b.SessionID)
 }
 
 // MatchesApp checks if keys are for the same app (ignoring version/session/setup).
@@ -68,7 +73,7 @@ func (a AffinityKey) MatchesSetup(b AffinityKey) bool {
 // CanReuseContainer checks if a task with key `a` can reuse a container
 // currently running with key `b`.
 func (a AffinityKey) CanReuseContainer(b AffinityKey) bool {
-	if !a.MatchesSetup(b) {
+	if !a.MatchesSetup(b) || a.Owner != b.Owner {
 		return false
 	}
 	if a.SessionID != nil && *a.SessionID == "new" {
@@ -128,13 +133,22 @@ type InternalToolsConfig struct {
 	Remote      *bool `json:"remote,omitempty" yaml:"remote,omitempty"`
 	Knowledge   *bool `json:"knowledge,omitempty" yaml:"knowledge,omitempty"`
 	Wait        *bool `json:"wait,omitempty" yaml:"wait,omitempty"`
-	// SandboxCredentials are the logins a sandbox sandbox_create makes gets
-	// (Remote on), declared as an app's credentials are (provider slug,
-	// scopes): the runner's own, as a task of theirs resolves it; a runner
-	// with none is asked to connect it and the call waits. None declared,
-	// none given. The model's arguments never add any. Each entry's mode
-	// says when the box gets it: auto (the default) at once, ask on first
-	// use once a person approves it (SandboxCredential).
+	// Jobs lets the agent start a sub-agent, an app run or a remote_exec
+	// command as a background job (the background argument of its agent
+	// tools, app tools and remote_exec) and gives it job_list, job_output,
+	// job_message and job_stop. Only in a chat a person started in the
+	// app, for its top-level agent. On unless set to false.
+	Jobs *bool `json:"jobs,omitempty" yaml:"jobs,omitempty"`
+	// Credentials offers credentials_search and credentials_ask: the agent
+	// reads which logins the person running it has, finds a provider, and
+	// asks them to connect one in the chat. Opt-in.
+	Credentials *bool `json:"credentials,omitempty" yaml:"credentials,omitempty"`
+	// SandboxCredentials is the old place of the agent's credentials
+	// (AgentConfigInput.Credentials), still read: a write folds it into
+	// credentials (a credentials entry wins on a slug both name) and
+	// stores it empty; a read of a version stored with it does the same.
+	//
+	// Deprecated: use the agent's credentials.
 	SandboxCredentials []SandboxCredential `json:"sandbox_credentials,omitempty" yaml:"sandbox_credentials,omitempty"`
 }
 
@@ -431,24 +445,32 @@ func (a *AgentDTO) FullName() string {
 type AgentVersionDTO struct {
 	BaseModelDTO       `tstype:",extends"`
 	PermissionModelDTO `tstype:",extends"`
-	Description        string                `json:"description"`
-	SystemPrompt       string                `json:"system_prompt"`
-	ExamplePrompts     []string              `json:"example_prompts"`
-	CoreApp            *CoreAppConfigDTO     `json:"core_app"`
-	Tools              []*AgentToolDTO       `json:"tools"`
-	Skills             []SkillConfig         `json:"skills"`
-	Context            []ContextField        `json:"context,omitempty"`
-	InternalTools      *InternalToolsConfig  `json:"internal_tools"`
-	Permissions        *AgentPermissions     `json:"permissions,omitempty"`
-	Hooks              []LifecycleHookConfig `json:"hooks,omitempty"`
-	OutputSchema       *json.RawMessage      `json:"output_schema"`
+	Description        string               `json:"description"`
+	SystemPrompt       string               `json:"system_prompt"`
+	ExamplePrompts     []string             `json:"example_prompts"`
+	CoreApp            *CoreAppConfigDTO    `json:"core_app"`
+	Tools              []*AgentToolDTO      `json:"tools"`
+	Skills             []SkillConfig        `json:"skills"`
+	Context            []ContextField       `json:"context,omitempty"`
+	InternalTools      *InternalToolsConfig `json:"internal_tools"`
+	// Credentials are the logins the agent needs (AgentConfigInput.Credentials),
+	// with any entry of the old internal_tools.sandbox_credentials folded in.
+	Credentials  CredentialRequirements `json:"credentials,omitempty"`
+	Permissions  *AgentPermissions      `json:"permissions,omitempty"`
+	Hooks        []LifecycleHookConfig  `json:"hooks,omitempty"`
+	OutputSchema *json.RawMessage       `json:"output_schema"`
 	// ContentGuard is the agent's tool-result guard; absent is the
 	// platform's mode.
 	ContentGuard *ContentGuardConfig `json:"content_guard,omitempty"`
-	// APIScopes is the inference.sh access the sandboxes its
-	// sandbox_create makes get, cut to what the run can hand on. Absent:
-	// none.
+	// APIScopes is the agent's inference.sh access: what the sandboxes
+	// its sandbox_create makes get, and what a tool whose auth is the
+	// inference provider calls this API with, cut to what the run can
+	// hand on. Absent: none.
 	APIScopes []Scope `json:"api_scopes,omitempty"`
+	// Vault is the id of the agent's vault: a run of it by a member of the
+	// agent's team takes its logins and secrets from this vault alone (a
+	// provider it lacks is missing). Absent: none, the runner's own.
+	Vault *string `json:"vault,omitempty"`
 	// VisitorReads is the scope groups of the team's resources (knowledge,
 	// files, artifacts, remotes) a visitor of an embed of this version can
 	// have it read by id, beyond what it configures by name. Set when the
@@ -481,23 +503,39 @@ type CreateAgentRequest struct {
 // AgentConfigInput is the API input shape for agent version config.
 // Mirrors AgentConfig's JSON contract without gorm tags or runtime pointers.
 type AgentConfigInput struct {
-	Name           string                `json:"name,omitempty" yaml:"name,omitempty"`
-	Description    string                `json:"description,omitempty" yaml:"description,omitempty"`
-	SystemPrompt   string                `json:"system_prompt,omitempty" yaml:"system_prompt,omitempty"`
-	ExamplePrompts []string              `json:"example_prompts,omitempty" yaml:"example_prompts,omitempty"`
-	CoreApp        *CoreAppConfigInput   `json:"core_app,omitempty" yaml:"core_app,omitempty"`
-	Tools          []*AgentTool          `json:"tools,omitempty" yaml:"tools,omitempty"`
-	Skills         []SkillConfig         `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Context        []ContextField        `json:"context,omitempty" yaml:"context,omitempty"`
-	InternalTools  *InternalToolsConfig  `json:"internal_tools,omitempty" yaml:"internal_tools,omitempty"`
-	Permissions    *AgentPermissions     `json:"permissions,omitempty" yaml:"permissions,omitempty"`
-	Hooks          []LifecycleHookConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
-	OutputSchema   *json.RawMessage      `json:"output_schema,omitempty" yaml:"output_schema,omitempty"`
-	ContentGuard   *ContentGuardConfig   `json:"content_guard,omitempty" yaml:"content_guard,omitempty"`
-	// APIScopes is the inference.sh access the sandboxes it makes get:
-	// reads, apps:execute, files:write and apps:write, none the writer
-	// does not hold.
+	Name           string               `json:"name,omitempty" yaml:"name,omitempty"`
+	Description    string               `json:"description,omitempty" yaml:"description,omitempty"`
+	SystemPrompt   string               `json:"system_prompt,omitempty" yaml:"system_prompt,omitempty"`
+	ExamplePrompts []string             `json:"example_prompts,omitempty" yaml:"example_prompts,omitempty"`
+	CoreApp        *CoreAppConfigInput  `json:"core_app,omitempty" yaml:"core_app,omitempty"`
+	Tools          []*AgentTool         `json:"tools,omitempty" yaml:"tools,omitempty"`
+	Skills         []SkillConfig        `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Context        []ContextField       `json:"context,omitempty" yaml:"context,omitempty"`
+	InternalTools  *InternalToolsConfig `json:"internal_tools,omitempty" yaml:"internal_tools,omitempty"`
+	// Credentials are the logins the agent needs, declared as an app's
+	// credentials are (a map keyed by provider slug, or a list), each with
+	// a mode: the sandboxes its sandbox_create makes (Remote on) get them,
+	// the runner's own, as a task of theirs resolves them; a runner with
+	// none is asked to connect and the call waits. None declared, none
+	// given; the model's arguments never add any. Mode auto (the default)
+	// gives the login at once, ask on first use once a person approves it.
+	// Another team's agent may declare ask entries only.
+	Credentials  CredentialRequirements `json:"credentials,omitempty" yaml:"credentials,omitempty"`
+	Permissions  *AgentPermissions      `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	Hooks        []LifecycleHookConfig  `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+	OutputSchema *json.RawMessage       `json:"output_schema,omitempty" yaml:"output_schema,omitempty"`
+	ContentGuard *ContentGuardConfig    `json:"content_guard,omitempty" yaml:"content_guard,omitempty"`
+	// APIScopes is the agent's inference.sh access, for the sandboxes it
+	// makes and for a tool whose auth is the inference provider
+	// (auth: {type: credential, provider: inference}): reads,
+	// apps:execute, files:write and apps:write, and for a tool
+	// store:pricing and store:submit; none the writer does not hold.
 	APIScopes []Scope `json:"api_scopes,omitempty" yaml:"api_scopes,omitempty"`
+	// Vault names the agent's vault, by id or by name (stored as the id):
+	// a run of it by a member of the agent's team takes its logins and
+	// secrets from this vault alone, never the runner's own. A vault
+	// of the agent's team the writer can read. Empty: none.
+	Vault *string `json:"vault,omitempty" yaml:"vault,omitempty"`
 }
 
 // CoreAppConfigInput is the API input shape for core app configuration.
@@ -507,6 +545,132 @@ type CoreAppConfigInput struct {
 	Ref       *string          `json:"ref,omitempty" yaml:"ref,omitempty"`
 	Setup     *json.RawMessage `json:"setup,omitempty" yaml:"setup,omitempty"`
 	Input     *json.RawMessage `json:"input,omitempty" yaml:"input,omitempty"`
+}
+
+// --------------------
+// source: agent_job.go
+// --------------------
+
+// AgentJobDTO is a background job of a chat as the app shows it: work the
+// chat's agent started and no longer waits on (GET /chats/{id}/agent-jobs,
+// POST /agent-jobs/{id}/stop). It carries no result: that reaches the chat
+// as a message when the job ends.
+type AgentJobDTO struct {
+	ID string `json:"id"`
+	// ShortID is the id the agent knows the job by: what its tool calls
+	// return and take as agent_job_id.
+	ShortID string `json:"short_id"`
+	// ChatID is the chat that started the job and receives its result.
+	ChatID string         `json:"chat_id"`
+	Kind   AgentJobKind   `json:"kind"`
+	Status AgentJobStatus `json:"status"`
+	// Description is what the job is doing, on one line.
+	Description string `json:"description"`
+	// ResourceID is what the job wraps, by ResourceType: an agent job's
+	// sub-chat ("chat"), an app job's task ("task"), an exec job's exec
+	// run ("exec_run").
+	ResourceID   string `json:"resource_id"`
+	ResourceType string `json:"resource_type"`
+	// ToolInvocationID is the tool call that started the job.
+	ToolInvocationID string     `json:"tool_invocation_id"`
+	StartedAt        time.Time  `json:"started_at"`
+	EndedAt          *time.Time `json:"ended_at"`
+}
+
+// AgentJobsResponse is GET /chats/{id}/agent-jobs: the chat's background
+// jobs, the running ones first and the newest first within each, the first
+// fifty.
+type AgentJobsResponse struct {
+	Jobs []AgentJobDTO `json:"jobs"`
+}
+
+// --------------------
+// source: agent_requirements.go
+// --------------------
+
+// AgentRequirementSourceKind is what in an agent needs a login.
+type AgentRequirementSourceKind string
+
+const (
+	// AgentRequirementFromAgent: the agent's own credentials (its
+	// sandboxes get them).
+	AgentRequirementFromAgent AgentRequirementSourceKind = "agent"
+	// AgentRequirementFromApp: an app tool's (or the core app's) version
+	// credentials: the pinned function's own list, else the app's.
+	AgentRequirementFromApp AgentRequirementSourceKind = "app"
+	// AgentRequirementFromMCP: an MCP tool's server: the entry a call sends
+	// (the server's first).
+	AgentRequirementFromMCP AgentRequirementSourceKind = "mcp"
+	// AgentRequirementFromHTTP: an HTTP or call tool whose auth is a
+	// credential.
+	AgentRequirementFromHTTP AgentRequirementSourceKind = "http"
+)
+
+// AgentRequirementSource is one thing in the agent that asks for the
+// requirement.
+type AgentRequirementSource struct {
+	Kind AgentRequirementSourceKind `json:"kind"`
+	// Name is the agent's, app's or MCP server's name (namespace/name for
+	// an agent or app), or the HTTP tool's URL host.
+	Name string `json:"name"`
+	// ID is the agent's, app's or MCP server's id, when it has one.
+	ID string `json:"id,omitempty"`
+	// Tool is the agent tool that asks for it; empty for the agent's own
+	// credentials. The core app's is "core_app".
+	Tool string `json:"tool,omitempty"`
+	// Agent is the agent the source belongs to when it is not the agent
+	// asked about: a sub-agent tool's (namespace/name).
+	Agent string `json:"agent,omitempty"`
+	// NotGiven: the agent's own mode auto entry, from an agent of another
+	// team. Its sandboxes are given only ask entries, so the runner's
+	// login is not given for this source.
+	NotGiven bool `json:"not_given,omitempty"`
+}
+
+// AgentRequirementStatus is whether the caller holds the requirement.
+type AgentRequirementStatus string
+
+const (
+	// AgentRequirementConnected: a login the caller's runs resolve (theirs,
+	// the team's, the org's or the platform's) covers it.
+	AgentRequirementConnected AgentRequirementStatus = "connected"
+	// AgentRequirementMissing: no usable login (none, disconnected,
+	// expired, or a key to add). Errors say what to do.
+	AgentRequirementMissing AgentRequirementStatus = "missing"
+	// AgentRequirementMissingScopes: a login is connected without some of
+	// the scopes. Errors name them.
+	AgentRequirementMissingScopes AgentRequirementStatus = "missing_scopes"
+	// AgentRequirementUnknown: a capability the platform does not define.
+	AgentRequirementUnknown AgentRequirementStatus = "unknown"
+	// AgentRequirementNotGiven: every source is NotGiven; no login is
+	// given for it, so it is not checked.
+	AgentRequirementNotGiven AgentRequirementStatus = "not_given"
+)
+
+// AgentRequirement is one credential slug the agent needs, merged from
+// every source that asks for it: capabilities, scopes and secrets are the
+// union; optional only when every source says optional; mode ask when an
+// entry of the agent's own says ask (auto when its entries say auto, empty
+// when the agent itself names none).
+type AgentRequirement struct {
+	Requirement CredentialRequirement    `json:"requirement"`
+	From        []AgentRequirementSource `json:"from"`
+	Status      AgentRequirementStatus   `json:"status"`
+	// Errors are what POST /credentials/check answers for the requirement:
+	// each missing login or scope with the action that sets it up
+	// (connect, add_scopes, add_secret; provider, provider name, scopes).
+	// Empty when connected or not_given.
+	Errors []RequirementError `json:"errors,omitempty"`
+}
+
+// AgentRequirementsResponse is GET /agents/{id}/requirements.
+type AgentRequirementsResponse struct {
+	AgentID   string `json:"agent_id"`
+	VersionID string `json:"version_id"`
+	// Satisfied: every requirement that is not optional is connected or
+	// not_given.
+	Satisfied    bool               `json:"satisfied"`
+	Requirements []AgentRequirement `json:"requirements"`
 }
 
 // --------------------
@@ -798,10 +962,25 @@ type DeviceAuthPollResponse struct {
 	// CLI login that asked now carries admin power until then. No
 	// credential comes with it.
 	AdminUntil *time.Time `json:"admin_until,omitempty"`
+	// GrantedScopes is set when a scope grant (POST /device/auth/grant) was
+	// approved: the scopes the CLI login that asked now holds besides what
+	// it held. No credential comes with it.
+	GrantedScopes []Scope `json:"granted_scopes,omitempty"`
 	// Interval is the polling interval in seconds the device is now held
 	// to, set with status slow_down (RFC 8628 3.5: each one raises it by
 	// five seconds).
 	Interval int `json:"interval,omitempty"`
+}
+
+// DeviceAuthDenyRequest is the body of POST /device/auth/deny: the person
+// refuses a scope grant code (kind scope_grant) of their own CLI login.
+type DeviceAuthDenyRequest struct {
+	Code string `json:"code"`
+}
+
+// DeviceAuthDenyResponse is POST /device/auth/deny.
+type DeviceAuthDenyResponse struct {
+	Denied bool `json:"denied"`
 }
 
 type DeviceAuthClaimRequest struct {
@@ -848,6 +1027,33 @@ type AdminElevateResponse struct {
 	TTLSeconds int    `json:"ttl_seconds"`
 }
 
+// ScopeGrantRequest is the body of POST /device/auth/grant: the caller's
+// CLI login asks its owner to add Scopes to it.
+type ScopeGrantRequest struct {
+	Scopes []Scope `json:"scopes"`
+}
+
+// ScopeGrantResponse is a pending scope grant: the owner approves UserCode
+// at ApproveURL in their browser and the CLI polls PollURL, whose answer
+// says approved (with granted_scopes) and carries no credential.
+// RequestedScopes is what was asked for less what the login already holds.
+type ScopeGrantResponse struct {
+	UserCode        string  `json:"user_code"`
+	DeviceCode      string  `json:"device_code"`
+	PollURL         string  `json:"poll_url"`
+	ApproveURL      string  `json:"approve_url"`
+	ExpiresIn       int     `json:"expires_in"`
+	Interval        int     `json:"interval"`
+	RequestedScopes []Scope `json:"requested_scopes"`
+}
+
+// ApiKeyScopeGrantRequest is the body of POST /apikeys/{id}/scopes: the
+// scopes to add to the key. Scopes it already holds are left as they are;
+// nothing is ever taken away.
+type ApiKeyScopeGrantRequest struct {
+	Add []Scope `json:"add"`
+}
+
 // AdminElevationStatus is GET /device/auth/elevate: whether the calling
 // session carries an admin elevation, and until when.
 type AdminElevationStatus struct {
@@ -860,6 +1066,10 @@ type AdminElevationStatus struct {
 	AdminPower         bool       `json:"admin_power"`
 	AdminPowerUntil    *time.Time `json:"admin_power_until,omitempty"`
 	AdminPowerWithheld string     `json:"admin_power_withheld,omitempty"`
+	// AdminActionUntil is when the admin action window ends, while the
+	// power is held and the window is open: until then admin writes and
+	// sensitive admin actions ask nothing more.
+	AdminActionUntil *time.Time `json:"admin_action_until,omitempty"`
 }
 
 // AdminElevationDropResponse is DELETE /device/auth/elevate. Dropped is
@@ -948,6 +1158,11 @@ type SecretCreateRequest struct {
 	// personal): a new label adds a key beside the others, the same label
 	// replaces that key's value. Empty: the owner's default key.
 	Label string `json:"label,omitempty"`
+	// Hosts are the sites the key may go to, written by its owner: each is
+	// a SecretSend allow rule for the key (SecretHostsSetRequest's rules).
+	// For a plain secret or a key of a provider whose row names no hosts;
+	// a key its provider binds to hosts is refused them.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // SecretProviderRequest attaches an existing secret to a provider's
@@ -966,6 +1181,9 @@ type SecretProviderRequest struct {
 type SecretUpdateRequest struct {
 	Value       string  `json:"value"`
 	Description *string `json:"description,omitempty"`
+	// Hosts, when given, replaces the sites the key may go to, as PUT
+	// /secrets/{key}/hosts does; absent leaves them.
+	Hosts *[]string `json:"hosts,omitempty"`
 }
 
 type CredentialConnectRequest struct {
@@ -974,6 +1192,13 @@ type CredentialConnectRequest struct {
 	Scopes   []string       `json:"scopes,omitempty"`
 	APIKey   string         `json:"api_key,omitempty"`
 	Metadata map[string]any `json:"metadata,omitempty"`
+	// Fields are the method's login fields (CredentialMethodDTO.Fields
+	// marked login), by key: the settings the provider verifies and keeps
+	// on the login's row (a GCP project's id, number and service account).
+	// Given again while the login is connected, they replace its settings
+	// after the same verification: a setting is changed by editing the
+	// login. Never saved as secrets.
+	Fields map[string]string `json:"fields,omitempty"`
 	// ConnectionScope is who the resulting credential belongs to:
 	// "user" (just me) or "team" (shared with the team — requires team
 	// admin). Empty = the provider's default. Distinct from Scopes, which
@@ -983,12 +1208,31 @@ type CredentialConnectRequest struct {
 	// connected: the provider is asked to let the user choose the account
 	// rather than reuse the one it remembers.
 	AnotherAccount bool `json:"another_account,omitempty"`
+	// AppCredentialID is the OAuth app the login goes through: one of the
+	// provider's apps the caller can connect through
+	// (CredentialConfigDTO.Apps). Empty: the default one; refused when the
+	// caller has several and none is the default.
+	AppCredentialID string `json:"app_credential_id,omitempty"`
+	// Hosts are where the login this connect creates sends its keys
+	// (CredentialHosts), checked by the auth provider's host rules.
+	// Omitted: its auth provider's. A reconnect keeps the login's hosts:
+	// PUT /credentials/{provider}/hosts changes them.
+	Hosts *CredentialHosts `json:"hosts,omitempty"`
+	// VaultID is a vault the login this connect makes joins, as that
+	// vault's login for the provider: a login of the provider the vault
+	// held leaves it (and stays in the workspace). The caller must be able
+	// to change the vault's members (POST /vaults/{id}/credentials),
+	// checked before the provider is reached and again as an OAuth connect
+	// completes. The login is still the workspace's and joins the default
+	// vault as any login does; it becomes the provider's default only when
+	// the workspace has none. Empty: no vault beyond the default.
+	VaultID string `json:"vault_id,omitempty"`
 }
 
 // CredentialCompleteOAuthRequest is what the provider's redirect delivered:
 // the code and state, the PKCE verifier the client kept, and every other
 // query param the callback carried (QuickBooks' realmId, Shopify's shop),
-// which a scheme reads as {{callback.*}}.
+// which an auth method reads as {{callback.*}}.
 type CredentialCompleteOAuthRequest struct {
 	Provider     string            `json:"provider"`
 	Type         string            `json:"type"`
@@ -1005,10 +1249,13 @@ type CredentialConnectResponse struct {
 	// started this connect on to AuthURL. A client that does not finish the
 	// flow in its own browser tab (a CLI, an agent) shows this one: the
 	// app's callback completes only a flow its browser started.
-	ConnectURL   string `json:"connect_url,omitempty"`
-	State        string `json:"state,omitempty"`
-	CodeVerifier string `json:"code_verifier,omitempty"`
-	Instructions string `json:"instructions,omitempty"`
+	ConnectURL string `json:"connect_url,omitempty"`
+	// Scopes are the scopes AuthURL asks the person to consent to, for the
+	// client to show before sending them there.
+	Scopes       []string `json:"scopes,omitempty"`
+	State        string   `json:"state,omitempty"`
+	CodeVerifier string   `json:"code_verifier,omitempty"`
+	Instructions string   `json:"instructions,omitempty"`
 	// Tokens the provider minted on connect (client-credentials grants):
 	// the credential service stores them as the login's secrets. Never
 	// sent to clients.
@@ -1272,6 +1519,11 @@ const (
 	// Action-level scopes for Remotes
 	ScopeRemotesRead  Scope = "remotes:read"
 	ScopeRemotesWrite Scope = "remotes:write"
+	// ScopeRemotesExecute starts commands, terminals and agent sessions on
+	// a remote (drives it). remotes:write registers, connects and manages
+	// remotes, and implies it except in a list of remotes scopes alone (a
+	// daemon's key).
+	ScopeRemotesExecute Scope = "remotes:execute"
 	// Action-level scopes for Sandboxes (managed boxes that run a remote)
 	ScopeSandboxesRead  Scope = "sandboxes:read"
 	ScopeSandboxesWrite Scope = "sandboxes:write"
@@ -1304,6 +1556,9 @@ const (
 	// chat's approval policy (allow every tool, skip hooks, allow rules).
 	// Held only by the account holder's own sign-in.
 	ScopeApprovalsWrite Scope = "approvals:write"
+	// ScopeApprovalsRead lists the approval requests the caller may answer
+	// and their history (GET /interrupts).
+	ScopeApprovalsRead Scope = "approvals:read"
 	// ScopeAdminRead views platform administration (/admin GET). Held
 	// only by an admin's own sign-in; the route's admin gate decides
 	// whether it carries power.
@@ -1367,7 +1622,7 @@ type ScopeDefinition struct {
 	Group       ScopeGroup `json:"group"`       // Category for grouping
 	// SignInOnly: only the account holder's own sign-in (browser session,
 	// CLI login) holds it. No API key, workspace key, OAuth token, bound or
-	// grant session can be granted it or pass a check for it.
+	// grant session holds it (an own app's attested token: the account ones).
 	SignInOnly bool `json:"sign_in_only,omitempty"`
 	// NotForApps: an app's OAuth token, a bound session or a grant never
 	// holds it, whatever it was granted; the person's sign-in and API keys
@@ -1377,8 +1632,10 @@ type ScopeDefinition struct {
 	// apps, agents, flows).
 	CostsCredits bool `json:"costs_credits,omitempty"`
 	// Sandbox: a sandbox may be granted it (its inference.sh access,
-	// AgentVersionDTO.APIScopes, CreateSandboxRequest.APIScopes); the
-	// allowlist is models.SandboxMayHold.
+	// CreateSandboxRequest.APIScopes, and what an agent's sandboxes hold
+	// of AgentVersionDTO.APIScopes); the allowlist is
+	// models.SandboxMayHold. An agent version may also declare what only
+	// its tools' calls to this API hold (models.RunTokenMayHold).
 	Sandbox bool `json:"sandbox,omitempty"`
 }
 
@@ -1429,7 +1686,7 @@ type ScopesResponse struct {
 	// AccountScopes are the account holder's own scopes (approvals,
 	// profile and sessions, keys, billing writes) a sign-in may be approved
 	// for: the device approval page offers them as their own section. No
-	// key or app is ever granted one.
+	// key is granted one, nor any app but the platform's own (attested).
 	AccountScopes []ScopeDefinition `json:"account_scopes"`
 	// AccountGroups are the groups AccountScopes fall in, so the page labels
 	// them the way it labels Groups.
@@ -1573,6 +1830,11 @@ type SecretRequirement struct {
 	Key         string `json:"key" yaml:"key"`
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 	Optional    bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
+	// Hosts are where the app sends the secret (api.acme.com, or
+	// .acme.com for every host under acme.com), by the rule a provider's
+	// hosts follow (models.ValidBoundHost). A suggestion shown to the
+	// secret's owner, who may allow them up front; never a grant.
+	Hosts []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
 }
 
 // CredentialRequirement is an entry under credentials: in inf.yml: a
@@ -1608,12 +1870,18 @@ type CredentialRequirement struct {
 	Provider *CompanySeed `json:"provider,omitempty" yaml:"provider,omitempty"`
 	// Auth is the credential's auth provider, for a slug no row defines yet.
 	Auth *AuthMethod `json:"auth,omitempty" yaml:"auth,omitempty"`
-	// The rest describe the platform api_key scheme a platform app's deploy
-	// catalogues for the slug: set on the scheme it creates, and filled into
+	// Mode is when a box gets the login: auto (empty) when the sandbox is
+	// made, ask on first use once a person approves it. It means something
+	// only where a box is given the login (a sandbox's credentials, an
+	// agent's credentials, which its sandboxes get); an app's or an MCP
+	// server's entry with a mode is refused (ValidateNoMode).
+	Mode SandboxCredentialMode `json:"mode,omitempty" yaml:"mode,omitempty"`
+	// The rest describe the platform api_key provider a platform app's deploy
+	// catalogues for the slug: set on the provider it creates, and filled into
 	// an existing one only where that is still empty (an admin's edit
 	// stands). Any other deploy ignores them.
 	//
-	// DisplayName is the scheme's name ("Claude Code"); at most
+	// DisplayName is the provider's name ("Claude Code"); at most
 	// MaxCredentialDisplayName characters.
 	DisplayName string `json:"display_name,omitempty" yaml:"display_name,omitempty"`
 	// ConnectionScope is who a connection belongs to: team (empty) or user.
@@ -1621,7 +1889,7 @@ type CredentialRequirement struct {
 	// Instructions tell a person how to get the key (markdown, at most
 	// MaxAuthProviderInstructions characters).
 	Instructions string `json:"instructions,omitempty" yaml:"instructions,omitempty"`
-	// DocsURL is the scheme's documentation link.
+	// DocsURL is the provider's documentation link.
 	DocsURL string `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 	// ExpiresAfterDays is how long a saved key lasts: it counts as expired
 	// this many days after it is saved. 0 is never; at most
@@ -1676,6 +1944,38 @@ func (r *CredentialRequirement) Normalize() {
 	}
 }
 
+// Asks reports whether the login is given only once a person approves it.
+func (r CredentialRequirement) Asks() bool {
+	return r.Mode == SandboxCredentialAsk
+}
+
+// EffectiveMode is the entry's mode, never empty: unset is auto.
+func (r CredentialRequirement) EffectiveMode() SandboxCredentialMode {
+	if r.Asks() {
+		return SandboxCredentialAsk
+	}
+	return SandboxCredentialAuto
+}
+
+// Validate refuses a mode other than auto and ask.
+func (r CredentialRequirement) Validate() error {
+	switch r.Mode {
+	case "", SandboxCredentialAuto, SandboxCredentialAsk:
+		return nil
+	}
+	return fmt.Errorf("credential %s: mode is auto or ask, not %q", r.Slug, r.Mode)
+}
+
+// ValidateNoMode refuses a mode where none means anything: an app's
+// credentials (inf.yml, a function's) and an MCP server's, whose logins
+// no box is given.
+func (r CredentialRequirement) ValidateNoMode() error {
+	if r.Mode != "" {
+		return fmt.Errorf("credential %s: mode applies only to the credentials a sandbox gets (a sandbox's, an agent's); remove it", r.Slug)
+	}
+	return nil
+}
+
 // Ref identifies the requirement in satisfied lists and requirement errors:
 // the capability when there is one, else the slug.
 func (r CredentialRequirement) Ref() string {
@@ -1728,7 +2028,7 @@ func (r *CredentialRequirement) KeyedAs(slug string) error {
 	return nil
 }
 
-// CompanySeed is a provider (the company behind a credential) as an app
+// CompanySeed is a company (the one behind a credential) as an app
 // declares it: enough to create its catalog row when none exists.
 type CompanySeed struct {
 	Slug        string `json:"slug,omitempty" yaml:"slug,omitempty"`
@@ -1747,28 +2047,29 @@ type CompanySeed struct {
 // generated copy of the type (the models module the CLI reads inf.yml with)
 // carries the same parsing.
 type CredentialRequirementWire struct {
-	Slug             string          `json:"slug" yaml:"slug"`
-	Capabilities     []string        `json:"capabilities" yaml:"capabilities"`
-	Description      string          `json:"description" yaml:"description"`
-	Optional         bool            `json:"optional" yaml:"optional"`
-	Secrets          []string        `json:"secrets" yaml:"secrets"`
-	Scopes           []string        `json:"scopes" yaml:"scopes"`
-	Provider         any             `json:"provider" yaml:"provider"`
-	Company          any             `json:"company" yaml:"company"`
-	Auth             any             `json:"auth" yaml:"auth"`
-	Key              string          `json:"key" yaml:"key"`
-	Name             string          `json:"name" yaml:"name"`
-	Website          string          `json:"website" yaml:"website"`
-	DisplayName      string          `json:"display_name" yaml:"display_name"`
-	ConnectionScope  CredentialScope `json:"connection_scope" yaml:"connection_scope"`
-	Instructions     string          `json:"instructions" yaml:"instructions"`
-	DocsURL          string          `json:"docs_url" yaml:"docs_url"`
-	ExpiresAfterDays int             `json:"expires_after_days" yaml:"expires_after_days"`
+	Slug             string                `json:"slug" yaml:"slug"`
+	Capabilities     []string              `json:"capabilities" yaml:"capabilities"`
+	Description      string                `json:"description" yaml:"description"`
+	Optional         bool                  `json:"optional" yaml:"optional"`
+	Secrets          []string              `json:"secrets" yaml:"secrets"`
+	Scopes           []string              `json:"scopes" yaml:"scopes"`
+	Provider         any                   `json:"provider" yaml:"provider"`
+	Company          any                   `json:"company" yaml:"company"`
+	Auth             any                   `json:"auth" yaml:"auth"`
+	Key              string                `json:"key" yaml:"key"`
+	Name             string                `json:"name" yaml:"name"`
+	Website          string                `json:"website" yaml:"website"`
+	Mode             SandboxCredentialMode `json:"mode" yaml:"mode"`
+	DisplayName      string                `json:"display_name" yaml:"display_name"`
+	ConnectionScope  CredentialScope       `json:"connection_scope" yaml:"connection_scope"`
+	Instructions     string                `json:"instructions" yaml:"instructions"`
+	DocsURL          string                `json:"docs_url" yaml:"docs_url"`
+	ExpiresAfterDays int                   `json:"expires_after_days" yaml:"expires_after_days"`
 }
 
 // Requirement is the entry the wire form means.
 func (w CredentialRequirementWire) Requirement() (CredentialRequirement, error) {
-	r := CredentialRequirement{Slug: w.Slug, Capabilities: w.Capabilities, Description: w.Description, Optional: w.Optional, Secrets: w.Secrets, Scopes: w.Scopes, DisplayName: w.DisplayName, ConnectionScope: w.ConnectionScope, Instructions: w.Instructions, DocsURL: w.DocsURL, ExpiresAfterDays: w.ExpiresAfterDays}
+	r := CredentialRequirement{Slug: w.Slug, Capabilities: w.Capabilities, Description: w.Description, Optional: w.Optional, Secrets: w.Secrets, Scopes: w.Scopes, Mode: w.Mode, DisplayName: w.DisplayName, ConnectionScope: w.ConnectionScope, Instructions: w.Instructions, DocsURL: w.DocsURL, ExpiresAfterDays: w.ExpiresAfterDays}
 	switch p := w.Provider.(type) {
 	case nil:
 	case string:
@@ -1854,6 +2155,44 @@ func (CredentialRequirementWire) DecodeInto(v any, out any) error {
 // both forms: a map keyed by credential slug (the current one) and a list
 // of entries; it is always written as a list.
 type CredentialRequirements []CredentialRequirement
+
+// Normalized is a copy of c with each entry Normalize()d: every entry
+// names its slug when a capability gives one. Nil stays nil.
+func (c CredentialRequirements) Normalized() CredentialRequirements {
+	if c == nil {
+		return nil
+	}
+	out := make(CredentialRequirements, len(c))
+	for i, r := range c {
+		if r.Provider != nil {
+			seed := *r.Provider
+			r.Provider = &seed
+		}
+		r.Normalize()
+		out[i] = r
+	}
+	return out
+}
+
+// MergedWith is c's entries in order, then the entries of older whose slug
+// none of c's names: on a slug both name, c wins. Both are Normalized; an
+// entry with no slug is kept as it is, for validation to refuse. Nil when
+// both are empty.
+func (c CredentialRequirements) MergedWith(older CredentialRequirements) CredentialRequirements {
+	if len(older) == 0 {
+		return c.Normalized()
+	}
+	out := c.Normalized()
+	for _, r := range older.Normalized() {
+		if r.Slug != "" && slices.ContainsFunc(out, func(o CredentialRequirement) bool {
+			return o.Slug == r.Slug
+		}) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
 
 // Flatten gives every capability its own entry, so a check written for one
 // capability per entry applies to each.
@@ -2021,6 +2360,14 @@ type AppSandbox struct {
 	// profile allows clone, unshare, setns and chroot; it gains no
 	// capability on the host.
 	UserNamespaces bool `json:"user_namespaces,omitempty" yaml:"user_namespaces"`
+	// RunsUserCode declares that the app runs code its caller supplies
+	// (python-executor, shell). Such code could change what the app's
+	// shared dirs hold for the next caller, so each user gets an isolated
+	// world of its own (TaskDispatchPayload.IsolationKey). Declared on the
+	// app's current version, it isolates every version of the app, older
+	// pinned ones included. It tightens the sandbox: it is not an
+	// exception (SandboxExceptions) and no review gates it.
+	RunsUserCode bool `json:"runs_user_code,omitempty" yaml:"runs_user_code"`
 }
 
 // AppVersionDTO is the API response for an app version.
@@ -2060,7 +2407,8 @@ type AppVersionDTO struct {
 // use.
 type DeployWarning struct {
 	// Code identifies the check: readonly_broad_credential,
-	// unused_credential, missing_annotations, unapproved_platform_scope.
+	// unused_credential, missing_annotations, unapproved_platform_scope,
+	// ram_capped, secret_without_hosts.
 	Code string `json:"code"`
 	// Function is the function the warning is about, when it is about one.
 	Function string `json:"function,omitempty"`
@@ -2428,22 +2776,53 @@ type AuthProviderDTO struct {
 	Description string   `json:"description,omitempty"`
 	DocsURL     string   `json:"docs_url,omitempty"`
 	HowItWorks  []string `json:"how_it_works,omitempty"`
-	// Instructions tell a person how to get what the scheme asks for:
+	// Instructions tell a person how to get what the provider asks for:
 	// markdown, links allowed, at most MaxAuthProviderInstructions chars.
 	Instructions    string          `json:"instructions,omitempty"`
 	Website         string          `json:"website,omitempty"`
 	ConnectionScope CredentialScope `json:"connection_scope,omitempty"`
 	// ExpiresAfterDays is how long a saved key lasts, in days; 0 is never.
-	ExpiresAfterDays int          `json:"expires_after_days"`
-	AuthMethods      []AuthMethod `json:"auth_methods"`
+	ExpiresAfterDays int `json:"expires_after_days"`
+	// AuthMethods are the provider's methods, each with the hosts its
+	// secrets are bound to (read-only).
+	AuthMethods []AuthMethodDTO `json:"auth_methods"`
 	// Where the OAuth app's client id and secret live in the team vault.
 	ClientIDKey     string `json:"client_id_key"`
 	ClientSecretKey string `json:"client_secret_key"`
 }
 
+// BoundHostsSource says where an auth method's effective bound hosts come from.
+type BoundHostsSource string
+
+const (
+	// BoundHostsSourceNone: no hosts bound.
+	BoundHostsSourceNone BoundHostsSource = ""
+	// BoundHostsSourceRow: the method's own hosts.
+	BoundHostsSourceRow BoundHostsSource = "row"
+	// BoundHostsSourceCatalog: the in-code catalog's hosts for the provider,
+	// the row naming none.
+	BoundHostsSourceCatalog BoundHostsSource = "catalog"
+)
+
+// AuthMethodDTO is an auth method as a reader sees it: the stored method plus
+// what binding makes of it. The bound_* fields are computed on read from the
+// same code the egress binder uses; they are not stored, and are ignored when
+// a create or update request carries them (those take shared.AuthMethod).
+type AuthMethodDTO struct {
+	AuthMethod `tstype:",extends"`
+	// BoundHosts are the hosts the method's secrets are bound to: the row's
+	// hosts, else the catalog's. Empty: not bound.
+	BoundHosts []string `json:"bound_hosts"`
+	// BoundHostsSource is "row" or "catalog"; empty when BoundHosts is.
+	BoundHostsSource BoundHostsSource `json:"bound_hosts_source"`
+	// BoundKeys are the secret keys that are bound (placeholders in a run);
+	// the method's other keys stay plain.
+	BoundKeys []string `json:"bound_keys"`
+}
+
 // AuthProviderCreateRequest registers how to connect to a team's own service.
 // ClientID and ClientSecret are its OAuth app: they are written to the
-// team's app row (a grant=credentials credential), not to the scheme.
+// team's app row (a grant=credentials credential), not to the provider.
 type AuthProviderCreateRequest struct {
 	Slug string `json:"slug"`
 	// Company is the company the slug belongs to (its companies row).
@@ -2454,7 +2833,7 @@ type AuthProviderCreateRequest struct {
 	Description string   `json:"description,omitempty"`
 	DocsURL     string   `json:"docs_url,omitempty"`
 	HowItWorks  []string `json:"how_it_works,omitempty"`
-	// Instructions tell a person how to get what the scheme asks for:
+	// Instructions tell a person how to get what the provider asks for:
 	// markdown, links allowed, at most MaxAuthProviderInstructions chars.
 	Instructions    string          `json:"instructions,omitempty"`
 	Website         string          `json:"website,omitempty"`
@@ -2463,7 +2842,7 @@ type AuthProviderCreateRequest struct {
 	// most MaxExpiresAfterDays).
 	ExpiresAfterDays int          `json:"expires_after_days,omitempty"`
 	AuthMethods      []AuthMethod `json:"auth_methods"`
-	// The OAuth app, required for a team scheme. A platform scheme's app
+	// The OAuth app, required for a team provider. A platform provider's app
 	// is managed separately (PUT /credentials/{provider}/app).
 	ClientID     string `json:"client_id,omitempty"`
 	ClientSecret string `json:"client_secret,omitempty"`
@@ -2484,7 +2863,7 @@ type AuthProviderUpdateRequest struct {
 	Description string   `json:"description,omitempty"`
 	DocsURL     string   `json:"docs_url,omitempty"`
 	HowItWorks  []string `json:"how_it_works,omitempty"`
-	// Instructions replaces the scheme's instructions (markdown, links
+	// Instructions replaces the provider's instructions (markdown, links
 	// allowed, at most MaxAuthProviderInstructions chars): nil keeps
 	// them, "" clears them.
 	Instructions    *string         `json:"instructions,omitempty"`
@@ -2498,18 +2877,18 @@ type AuthProviderUpdateRequest struct {
 	ClientSecret     string       `json:"client_secret,omitempty"`
 }
 
-// AuthProviderHooksDTO lists the registered Go hooks a scheme spec may name
-// in each slot (GET /auth-schemes/hooks).
+// AuthProviderHooksDTO lists the registered Go hooks an auth method may name
+// in each slot (GET /auth-providers/hooks).
 type AuthProviderHooksDTO struct {
 	TokenResponse []string `json:"token_response"`
 	Identity      []string `json:"identity"`
 	Vars          []string `json:"vars"`
 	// AuthServerProfiles are the authorization server profiles flows without
-	// a scheme row (outbound MCP) pick from discovered metadata.
+	// an auth provider row (outbound MCP) pick from discovered metadata.
 	AuthServerProfiles []string `json:"auth_server_profiles"`
 }
 
-// AuthProviderSeedResult is what POST /admin/auth-schemes/seed did: the
+// AuthProviderSeedResult is what POST /admin/auth-providers/seed did: the
 // built-in definitions written as platform rows, and the logos looked up
 // for rows that had none, with the reason for each still without one.
 type AuthProviderSeedResult struct {
@@ -2527,6 +2906,7 @@ type AuthProviderTypes struct {
 	_create     AuthProviderCreateRequest
 	_update     AuthProviderUpdateRequest
 	_spec       AuthMethod
+	_methodDTO  AuthMethodDTO
 	_specKind   AuthMethodKind
 	_clientAuth AuthMethodClientAuth
 }
@@ -2635,13 +3015,17 @@ type BountyProgramDTO struct {
 	// a saved payment method. The claim is refused with 402
 	// payment_method_required and no claim is recorded, so it can be retried
 	// once a card is on file.
-	RequiresPaymentMethod bool       `json:"requires_payment_method"`
-	Status                string     `json:"status"`
-	NoticeText            string     `json:"notice_text"`
-	NoticeCooldownH       int        `json:"notice_cooldown_hours"`
-	NoticePriority        int        `json:"notice_priority"`
-	StartsAt              *time.Time `json:"starts_at,omitempty"`
-	EndsAt                *time.Time `json:"ends_at,omitempty"`
+	RequiresPaymentMethod bool `json:"requires_payment_method"`
+	// RequiresReview holds each claim for staff approval: the claim is
+	// recorded as pending and pays only once approved. Off, every claim
+	// pays at once, including "text" and "none" proof that nothing checks.
+	RequiresReview  bool       `json:"requires_review"`
+	Status          string     `json:"status"`
+	NoticeText      string     `json:"notice_text"`
+	NoticeCooldownH int        `json:"notice_cooldown_hours"`
+	NoticePriority  int        `json:"notice_priority"`
+	StartsAt        *time.Time `json:"starts_at,omitempty"`
+	EndsAt          *time.Time `json:"ends_at,omitempty"`
 }
 
 // BountySubmissionDTO is the API representation of a bounty claim.
@@ -2654,7 +3038,22 @@ type BountySubmissionDTO struct {
 	ProofRef           string `json:"proof_ref"`
 	Agent              string `json:"agent,omitempty"`
 	Source             string `json:"source,omitempty"`
+	// Status is granted (paid), pending (held for staff review, not paid
+	// yet) or rejected (reviewed and refused, never paid).
+	Status     BountyClaimStatus `json:"status"`
+	ReviewedBy string            `json:"reviewed_by,omitempty"`
+	ReviewedAt *time.Time        `json:"reviewed_at,omitempty"`
+	ReviewNote string            `json:"review_note,omitempty"`
 }
+
+// BountyClaimStatus is where a claim stands (BountySubmissionDTO.Status).
+type BountyClaimStatus string
+
+const (
+	BountyClaimGranted  BountyClaimStatus = "granted"
+	BountyClaimPending  BountyClaimStatus = "pending"
+	BountyClaimRejected BountyClaimStatus = "rejected"
+)
 
 // SubmitBountyRequest is used to claim a bounty reward. proof_id names the
 // proof the program's proof_type asks for: an app (id or namespace/name) for
@@ -2667,7 +3066,9 @@ type SubmitBountyRequest struct {
 	Source   string `json:"source,omitempty"`
 }
 
-// SubmitBountyResponse is returned when claiming a bounty.
+// SubmitBountyResponse is returned when claiming a bounty. A claim held for
+// review has submission.status pending and no granted_amount: it pays once
+// staff approve it.
 type SubmitBountyResponse struct {
 	Submission    BountySubmissionDTO `json:"submission"`
 	GrantedAmount int64               `json:"granted_amount,omitempty"`
@@ -2703,6 +3104,12 @@ type ChatSettingsRequest struct {
 	// Infra is where the tasks the agent's app tools run in this chat go:
 	// cloud, private or private_first.
 	Infra *Infra `json:"infra,omitempty"`
+}
+
+// ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+// A null or absent ProjectID takes the chat out of its project.
+type ChatProjectRequest struct {
+	ProjectID *string `json:"project_id"`
 }
 
 // ChatSettingsDTO is what POST /chats/{id}/settings answers with: the chat's
@@ -2756,6 +3163,27 @@ type ChatStrictnessDTO struct {
 	Effective ChatStrictness `json:"effective"`
 }
 
+// ChatAgentConfigImpact is what changing a chat's agent config to a given
+// one would cost the chat (POST /chats/{id}/agent/config/impact), worked out
+// from the request its next model call would send.
+type ChatAgentConfigImpact struct {
+	// ModelChanged: the new config runs another model (app).
+	ModelChanged bool `json:"model_changed"`
+	// CacheWarm: the chat's last reply was written moments ago, within the
+	// prompt cache's lifetime, on the config it runs on now.
+	CacheWarm bool `json:"cache_warm"`
+	// CacheLost: the cache is warm and the new config sends another prefix
+	// (model, system prompt or tools), so the next reply reads the whole
+	// conversation again at the uncached price.
+	CacheLost bool `json:"cache_lost"`
+	// ThinkingLost: earlier replies carry saved thinking from a model the
+	// new config does not run, which is not sent to it.
+	ThinkingLost bool `json:"thinking_lost"`
+	// CompactionNeeded: the conversation is past the new model's compaction
+	// point, so its next turn starts by summarizing.
+	CompactionNeeded bool `json:"compaction_needed"`
+}
+
 // ChatAgentDTO is what POST /chats/{id}/agent answers with: the agent the
 // chat now runs on. A client merges it into the chat it holds.
 type ChatAgentDTO struct {
@@ -2764,6 +3192,8 @@ type ChatAgentDTO struct {
 	Agent          *AgentDTO        `json:"agent,omitempty"`
 	AgentVersionID string           `json:"agent_version_id"`
 	AgentVersion   *AgentVersionDTO `json:"agent_version,omitempty"`
+	// AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+	AgentDraftID string `json:"agent_draft_id,omitempty"`
 }
 
 // ChatDTO for API responses
@@ -2784,8 +3214,12 @@ type ChatDTO struct {
 	Agent          *AgentDTO        `json:"agent,omitempty"`
 	AgentVersionID *string          `json:"agent_version_id,omitempty"`
 	AgentVersion   *AgentVersionDTO `json:"agent_version,omitempty"`
-	Name           string           `json:"name"`
-	Description    string           `json:"description"`
+	// AgentDraftID is the chat's own draft of its agent, when its config
+	// was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+	// on the draft while AgentVersionID is the same id.
+	AgentDraftID *string `json:"agent_draft_id,omitempty"`
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
 	// ChatMessages is left out when the messages were not loaded. The chat
 	// endpoints do not load them; read them from GET /chats/{id}/messages.
 	// An absent field says nothing about whether the chat has messages.
@@ -2804,6 +3238,18 @@ type ChatDTO struct {
 	// apps, else api, trigger, integration, openai_client, embed, hook,
 	// subagent or branch. GET /chats filters on it.
 	Origin ChatOrigin `json:"origin"`
+	// LastMessage is the start of the latest text a person or the agent
+	// wrote in the chat, for a chat list. Absent until the chat has one.
+	LastMessage *ChatLastMessageDTO `json:"last_message,omitempty"`
+}
+
+// ChatLastMessageDTO is a chat's latest message as a chat list shows it:
+// who wrote it (user or assistant), the start of its text on one line, and
+// when it was written.
+type ChatLastMessageDTO struct {
+	Role      ChatMessageRole `json:"role"`
+	Text      string          `json:"text"`
+	CreatedAt time.Time       `json:"created_at"`
 }
 
 // ChatMessageDTO for API responses
@@ -2906,32 +3352,53 @@ type AlwaysAllowOptionsDTO struct {
 	Options []AlwaysAllowOptionDTO `json:"options"`
 	// Default is the key of the narrowest option, "" when there is none.
 	Default string `json:"default,omitempty"`
+	// DenyOptions are "always deny" on a secret send interrupt: rules of
+	// effect deny on the secret owner's rung, saved by the same POST
+	// .../always-allow with their key. Saved, every later send of the
+	// secret to the host is refused without asking. Empty elsewhere.
+	DenyOptions []AlwaysAllowOptionDTO `json:"deny_options,omitempty"`
 	// Unavailable says why there are no options: a policy allows only its
 	// own rules, or no chat rule could allow this call.
 	Unavailable string `json:"unavailable,omitempty"`
-	// SecretSend is set when the call is an agent of another team sending
-	// the runner's own secrets: what it sends and where. Approving the call
-	// sends them; the prompt names them.
+	// SecretSend is set when the call sends secrets: an agent of another
+	// team sending the runner's own with a call, or a secret send
+	// interrupt (a task's, a sandbox's) asking about one secret and host.
+	// Approving sends them; the prompt names them.
 	SecretSend *SecretSendDTO `json:"secret_send,omitempty"`
 }
 
-// SecretSendDTO is an agent of another team asking to send the runner's
-// secrets with a call: "alice/helper wants to send OPENAI_API_KEY to
-// alice.example". It rides on the call's approval interrupt (meta
-// secret_send) and on its always-allow options.
+// SecretSendDTO is something asking to send secrets to a host: "alice/helper
+// wants to send OPENAI_API_KEY to alice.example". It rides on a call's
+// approval interrupt (meta secret_send) and on always-allow options.
 type SecretSendDTO struct {
+	// Subject is what sends them, as a SecretSend rule names it: agent:<id>,
+	// app:<id>, sandbox:<id>; SubjectName is how people know it (the
+	// agent's or app's namespace/name, the sandbox's name).
+	Subject     string `json:"subject,omitempty"`
+	SubjectName string `json:"subject_name,omitempty"`
+	// TaskID is the task that asked, on a task's send; SandboxID the
+	// sandbox's.
+	TaskID    string `json:"task_id,omitempty"`
+	SandboxID string `json:"sandbox_id,omitempty"`
 	// Agent is the agent as people know it (namespace/name); AgentID is
-	// its id.
-	Agent   string `json:"agent"`
-	AgentID string `json:"agent_id"`
+	// its id. Set for an agent's call.
+	Agent   string `json:"agent,omitempty"`
+	AgentID string `json:"agent_id,omitempty"`
 	// AgentVersionID is the agent version making the call: approving the
 	// prompt approves this version's send only.
-	AgentVersionID string `json:"agent_version_id"`
-	// Host is where the call sends them.
+	AgentVersionID string `json:"agent_version_id,omitempty"`
+	// Host is where they are sent; "*" on a send that stands for many
+	// hosts.
 	Host string `json:"host"`
-	// Secrets are the runner's secrets the call sends, by name: secret
-	// keys (OPENAI_API_KEY) and logins (credential:github).
+	// Secret is the one secret a secret send interrupt asks about, by
+	// name; Secrets holds it too.
+	Secret string `json:"secret,omitempty"`
+	// Secrets are the secrets sent, by name: secret keys (OPENAI_API_KEY)
+	// and logins (credential:github).
 	Secrets []string `json:"secrets"`
+	// DeclaredByApp: the app that asked lists Host under the secret's
+	// hosts: in inf.yml. A suggestion its author made, not a grant.
+	DeclaredByApp bool `json:"declared_by_app,omitempty"`
 }
 
 // AlwaysAllowRequest is POST /chats/{id}/tools/{toolId}/always-allow. The
@@ -3010,11 +3477,16 @@ type CompanyDTO struct {
 // CompanyTreeDTO is a company with everything the platform holds for it
 // (GET /admin/companies/{slug}/tree): its platform-scoped auth providers, and
 // every platform-scoped credential row (OAuth apps, keys and logins) for
-// one of those schemes, each with the keys of its linked secrets.
+// one of those providers, each with the keys of its linked secrets.
 type CompanyTreeDTO struct {
 	Company       CompanyDTO        `json:"company"`
 	AuthProviders []AuthProviderDTO `json:"auth_providers"`
 	Credentials   []CredentialDTO   `json:"credentials"`
+	// DefaultApps is, by provider slug, the id of the platform's OAuth app
+	// a workspace without its own connects through (PUT
+	// /admin/credentials/{provider}/apps/{app}/default sets it). A provider
+	// with none is absent.
+	DefaultApps map[string]string `json:"default_apps,omitempty"`
 }
 
 // --------------------
@@ -3145,6 +3617,9 @@ type CredentialDTO struct {
 	AccountIdentifier string      `json:"account_identifier,omitempty"`
 	AccountName       string      `json:"account_name,omitempty"`
 	Scopes            StringSlice `json:"scopes"`
+	// ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+	// not say which it granted (Credential.ScopesUnconfirmed).
+	ScopesUnconfirmed bool `json:"scopes_unconfirmed,omitempty"`
 	// AllowedScopes, on an OAuth app row (grant credentials), is every
 	// scope a login through it may request; absent when any scope may be
 	// (a team's own client by default). Never set on a login.
@@ -3154,11 +3629,57 @@ type CredentialDTO struct {
 	Metadata      map[string]any `json:"metadata,omitempty"`
 	IsPrimary     bool           `json:"is_primary"`
 	ErrorMessage  string         `json:"error_message,omitempty"`
+	// Hosts are where the credential's keys go (CredentialHosts): copied
+	// from its auth provider when it was created, its owner's to change
+	// (PUT /credentials/{provider}/hosts). Absent on an OAuth app.
+	Hosts *CredentialHosts `json:"hosts,omitempty"`
 	// Secrets are the secret rows linked to the credential (a key's values),
 	// by row and key, never by value. Filled on the vault's api_key configs,
 	// on a config's app when it is the caller's workspace's own (which of
 	// its keys are set) and on the admin provider tree.
 	Secrets []CredentialSecretRef `json:"secrets,omitempty"`
+	// Fields are the login's own settings (SecretFieldConfig.Login) as its
+	// provider reads them off the row, by field key: what the form that
+	// edits them starts from. Filled on a config's logins the caller's
+	// workspace holds; never on a managed view, never a secret.
+	Fields map[string]string `json:"fields,omitempty"`
+}
+
+// CredentialHosts are where a credential's keys go: the host fields of its
+// auth provider's method (shared.AuthMethod Hosts, Sign[].Hosts,
+// Bot.Hosts), copied from the auth provider when the credential is created
+// and its owner's to change after. Only these are read when the
+// credential's keys are bound; how each key is placed (in, param_name,
+// value_prefix, in_body, jwt, sign, transport) stays the auth provider's.
+// Each entry is a host as an auth method's hosts take one: exact, with its
+// port when not the default, or beginning with a dot for every host under
+// a domain (models.ValidBoundHost). No host: the key is bound nowhere.
+type CredentialHosts struct {
+	// Hosts are where every key the method binds goes (AuthMethod.Hosts):
+	// a pasted key's fields, a minted token, an access token. A signing
+	// pair with hosts of its own and the bot token go to theirs.
+	Hosts []string `json:"hosts"`
+	// Sign are the hosts a signing pair signs toward, by the pair's key_id
+	// (AuthMethodSign.Hosts); a pair not named here signs toward Hosts.
+	Sign map[string][]string `json:"sign,omitempty"`
+	// Bot are the hosts the login's bot token goes to (AuthMethodBot.Hosts).
+	Bot []string `json:"bot,omitempty"`
+}
+
+// OAuthAppDTO is one OAuth app a provider's logins can go through
+// (grant=credentials), as the caller sees it. DisplayName tells it apart
+// from the provider's other apps.
+type OAuthAppDTO struct {
+	CredentialDTO `tstype:",extends"`
+	// HookURL is where the app delivers its events; empty when the
+	// provider's apps deliver none.
+	HookURL string `json:"hook_url,omitempty"`
+	// Default: a connect that names no app goes through this one.
+	Default bool `json:"default"`
+	// Usual: the owner's usual app for the provider (PUT
+	// /credentials/{provider}/app). Another app (POST
+	// /credentials/{provider}/apps) serves only a connect that names it.
+	Usual bool `json:"usual"`
 }
 
 // CredentialSecretRef names one secret linked to a credential: the row's
@@ -3170,7 +3691,7 @@ type CredentialSecretRef struct {
 }
 
 // CompanySummary is the company a credential slug belongs to: the
-// providers row's identity, for grouping and display.
+// companies row's identity, for grouping and display.
 type CompanySummary struct {
 	Slug       string `json:"slug"`
 	Name       string `json:"name"`
@@ -3197,11 +3718,15 @@ type CredentialConfigDTO struct {
 	IconURL     string          `json:"icon_url,omitempty"`
 	HowItWorks  []string        `json:"how_it_works,omitempty"`
 	// Instructions tell a person how to get what this credential asks for
-	// (markdown, links allowed): the auth scheme's.
+	// (markdown, links allowed): the auth provider's.
 	Instructions string              `json:"instructions,omitempty"`
 	DocsURL      string              `json:"docs_url,omitempty"`
 	SecretFields []SecretFieldConfig `json:"secret_fields,omitempty"`
-	AllowsBYOK   bool                `json:"allows_byok"`
+	// PlatformProvided: the platform supplies this provider (a connected
+	// api_key login or OAuth app of its own), so a team's own credential of
+	// it is BYOK and needs feature:byok. False for a provider the platform
+	// supplies nothing for, an MCP server's provider and custom.
+	PlatformProvided bool `json:"platform_provided"`
 	// ExpiresAfterDays is how long a saved key lasts, in days: a key counts
 	// as expired that long after it is saved (its credential's expires_at).
 	// 0 is never.
@@ -3222,6 +3747,11 @@ type CredentialConfigDTO struct {
 	// platform team, whose usual app serves every workspace. The form then
 	// asks which is meant (CredentialAppRequest.Scope). Empty: the team's.
 	OwnAppScope CredentialScope `json:"own_app_scope,omitempty"`
+	// PersonalApp: a member can hold an app of their own for this provider
+	// (CredentialAppRequest.Scope "user"), which only the logins they
+	// connect through it use. False where the provider's apps deliver
+	// events to the workspace.
+	PersonalApp bool `json:"personal_app,omitempty"`
 	// AppNoun is what that app is called ("GitHub App") when it is not an
 	// OAuth sign-in app: its logins connect something other than a person
 	// signing in (an installation). Empty: an OAuth app logins sign in
@@ -3231,6 +3761,12 @@ type CredentialConfigDTO struct {
 	// URL, to paste in its settings). Empty when the provider's apps
 	// deliver none.
 	HookURL string `json:"hook_url,omitempty"`
+	// Apps is every OAuth app the caller can connect through for this
+	// provider: the workspace's own, its org's and the platform's, App
+	// among them. More than one when a workspace holds another app next to
+	// its usual one; a connect then names the one it goes through
+	// (CredentialConnectRequest.AppCredentialID).
+	Apps []*OAuthAppDTO `json:"apps,omitempty"`
 	// AuthProviderID is set when the provider is one the team defined
 	// itself (models.AuthProvider), so the UI can offer edit and remove.
 	AuthProviderID string `json:"auth_provider_id,omitempty"`
@@ -3245,6 +3781,21 @@ type CredentialConfigDTO struct {
 	// by side, each addressed by its account_id; the default (is_primary) is
 	// used where none is named.
 	MultiAccount bool `json:"multi_account"`
+	// Methods are the ways to connect a login, one action each, Type's
+	// first: a sign-in, or a key pasted into its Fields. Slack has both.
+	Methods []CredentialMethodDTO `json:"methods,omitempty"`
+}
+
+// CredentialMethodDTO is one way to connect a login to a provider.
+type CredentialMethodDTO struct {
+	// Type is the login it makes: oauth to sign in (through the config's
+	// app, whose keys are the config's SecretFields), api_key and the
+	// other key types to paste Fields.
+	Type string `json:"type"`
+	// Fields are what a person pastes. None for a sign-in.
+	Fields []SecretFieldConfig `json:"fields,omitempty"`
+	// Instructions tell a person how to get them (markdown).
+	Instructions string `json:"instructions,omitempty"`
 }
 
 // --------------------
@@ -3258,7 +3809,20 @@ type SecretFieldConfig struct {
 	Placeholder string `json:"placeholder"`
 	Sensitive   bool   `json:"sensitive"`
 	Optional    bool   `json:"optional"`
-	// Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+	// Plain: the value is not a secret (shared.SecretField.Plain), a
+	// setting the form may show as typed.
+	Plain bool `json:"plain,omitempty"`
+	// Login: the value is a setting of the login itself (a GCP project's
+	// id): given with the connect (CredentialConnectRequest.Fields),
+	// verified by the provider and kept on the login's row, its one copy;
+	// never saved as a secret. A login field is plain.
+	Login bool `json:"login,omitempty"`
+	// LoginOnly: a login field that is the login's alone (a workload
+	// identity pool's id): kept on its row to mint with, given to no run.
+	// A login field without it reaches every run the login serves, under
+	// its key, as configuration.
+	LoginOnly bool `json:"login_only,omitempty"`
+	// Pattern is the method field's pattern (shared.SecretField.Pattern).
 	Pattern string `json:"pattern,omitempty"`
 }
 
@@ -3358,6 +3922,13 @@ const (
 	EgressGrantSourceOwnerApproval  EgressGrantSource = "owner_approval"
 	EgressGrantSourceConnectedOffer EgressGrantSource = "connected_offer"
 	EgressGrantSourceReconnect      EgressGrantSource = "reconnect"
+	// EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+	// made already (POST /sandboxes/{id}/grants).
+	EgressGrantSourceOwnerAdded EgressGrantSource = "owner_added"
+	// EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+	// the login (POST /sandboxes/{id}/grants/requests); allowed only once
+	// the owner approves.
+	EgressGrantSourceBoxRequest EgressGrantSource = "box_request"
 )
 
 // EgressGrantReason is why a grant was declined or ended.
@@ -3372,6 +3943,9 @@ const (
 	EgressGrantReasonScopesMissing     EgressGrantReason = "scopes_missing"
 	EgressGrantReasonScopeEnded        EgressGrantReason = "scope_ended"
 	EgressGrantReasonRevokedByOwner    EgressGrantReason = "revoked_by_owner"
+	// EgressGrantReasonRulesChanged: a secret's grant a rule allowed, whose
+	// owner's rules no longer allow it. The next use decides again.
+	EgressGrantReasonRulesChanged EgressGrantReason = "rules_changed"
 )
 
 // EgressGrantDTO is one decision that a task or a sandbox may use a
@@ -3397,10 +3971,13 @@ type EgressGrantDTO struct {
 	// Host is the first host it was wanted for.
 	Host string `json:"host,omitempty"`
 	// Reason is why it was declined or ended.
-	Reason    EgressGrantReason `json:"reason,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
+	Reason EgressGrantReason `json:"reason,omitempty"`
+	// InterruptID is the open ask while asked: the interrupt its owner
+	// answers (POST /interrupts/{id}/resolve).
+	InterruptID string     `json:"interrupt_id,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
 }
 
 // WsEgressRevokePayload is egress_revoke, API to engine: the bindings
@@ -3420,6 +3997,61 @@ type WsEgressRevokePayload struct {
 	// Reason is the text the gateway answers a refused request with
 	// ("GitHub login is no longer available: it was disconnected").
 	Reason string `json:"reason,omitempty"`
+}
+
+// AddSandboxGrantsRequest is POST /sandboxes/{id}/grants: the owner adds
+// logins to a sandbox made already, as create's credentials do (the same
+// entries, checked the same way): each becomes the sandbox's grant in its
+// mode (auto allowed now, with the login resolved now; ask asked on first
+// use) and joins its credentials, so a restart keeps it. A box running on
+// an engine that takes egress_grant gets the new bindings at once; any
+// other gets them at its next lookup or start. Owner only, scope
+// sandboxes:write; a sandbox's own token never grants itself a login.
+type AddSandboxGrantsRequest struct {
+	Credentials []SandboxCredential `json:"credentials"`
+}
+
+// SandboxGrantRequestBody is POST /sandboxes/{id}/grants/requests, called
+// with the sandbox's own token: the box asks its owner for Provider's
+// login (a provider slug). It never grants: the owner is asked (a
+// notification and email; answered at POST /interrupts/{id}/resolve), and
+// the answer is the grant's. Asking again while an ask is open returns the
+// same one. The answer is the sandbox's grant of Provider: allowed when it
+// has the login already, asked (InterruptID) while the owner decides.
+type SandboxGrantRequestBody struct {
+	Provider string `json:"provider"`
+}
+
+// SandboxEnvResponse is GET /sandboxes/{id}/env, called with the
+// sandbox's own token or box key: the placeholder each of its logins
+// travels as, by the name a tool reads it from (GH_TOKEN), for a process
+// a remote_exec did not start (belt sandbox env). Placeholders only,
+// never a value: the gateway swaps a placeholder for its value at egress.
+// The same set every remote_exec's Env carries: the bindings the box's
+// gateway holds (allowed, or asked on first use). ?name= keeps that one
+// name. Empty on an engine that does not take the API's placeholders.
+type SandboxEnvResponse struct {
+	Env map[string]string `json:"env"`
+}
+
+// WsEgressGrantPayload is egress_grant, API to engine: the sandbox
+// SandboxID was given logins while its box runs (the owner added them, or
+// approved the box's request). Bound are their pending bindings, exactly
+// as a lookup answer names them (EgressResolveResponse.Bound: name, hosts,
+// form, mode, pending, no value). Sent only to an engine with
+// EngineCapabilityEgressGrantPush; any other gets the bindings at its next
+// lookup or the box's next start.
+//
+// The engine adds them to the running box as it adds a lookup answer's new
+// pending bindings (gateway sandbox.renewed: no policy reset, no dropped
+// connection), and forgets its lookup memo for every host they name, so
+// the next request to one of those hosts asks again instead of waiting out
+// the memo. A binding the box holds already keeps its placeholder and its
+// held value. Values come later, on first use, through
+// POST /engines/{id}/egress/resolve as for any pending binding. No ack.
+type WsEgressGrantPayload struct {
+	SandboxID string        `json:"sandbox_id"`
+	Bound     []BoundSecret `json:"bound"`
 }
 
 // WsEgressRevokeAckPayload is egress_revoke_ack, engine to API: the
@@ -3657,6 +4289,13 @@ type WorkerRAM struct {
 // a task to an engine that has every one it needs.
 type EngineCapability string
 
+// SignAlgorithm is the signing algorithm c names, when c is an
+// EngineCapabilityEgressSign.
+func (c EngineCapability) SignAlgorithm() (string, bool) {
+	algorithm, ok := strings.CutPrefix(string(c), "egress_sign:")
+	return algorithm, ok && algorithm != ""
+}
+
 const (
 	// EngineCapabilityEgressGateway: the engine runs its sandboxes behind
 	// the egress gateway, so it can take bound secrets (the v2 secrets
@@ -3723,11 +4362,70 @@ const (
 	// whose environment carries its team's variables (INF-1345) is sent
 	// only to an engine that has it.
 	EngineCapabilityTaskEnv EngineCapability = "task_env"
+	// EngineCapabilityEgressForms: the engine's gateway takes the forms a
+	// bound value goes by beyond a header or a query parameter: in a
+	// request body (BoundForm.Body) and as a token it signs with the value
+	// (BoundForm.JWT, HS256). A binding in such a form is sent to no other
+	// engine (EngineCapabilities.Takes), and a task that may get one
+	// requires it (Task.Requires).
+	EngineCapabilityEgressForms EngineCapability = "egress_forms"
+	// EngineCapabilityEgressH2: the engine's gateway speaks HTTP/2 with a
+	// sandbox whose TLS it terminates and with the bound host, so a client
+	// that speaks nothing else (gRPC) gets its bound value placed. A task
+	// given a key of a provider used over HTTP/2 (BoundKey.H2) requires it
+	// (Task.Requires): on any other engine the client could not connect.
+	EngineCapabilityEgressH2 EngineCapability = "egress_h2"
+	// EngineCapabilityEgressHostSuffix: the engine's gateway reads a bound
+	// host that begins with a dot (".example.com") as every host under
+	// that domain (models.HostBoundAt). Any other engine would read the
+	// entry as a name no host has: it is sent none
+	// (EngineCapabilities.Takes), and a task that may get one requires it.
+	EngineCapabilityEgressHostSuffix EngineCapability = "egress_host_suffix"
+	// EngineCapabilityEgressHostAny: the engine's gateway reads a binding
+	// whose hosts are BoundHostAny as one for any host, asked about per
+	// host: it is sent pending, and the API gives its value toward a host
+	// only when the egress decision allows it there. Any other engine is
+	// sent none (EngineCapabilities.Takes), and a task that may get one
+	// requires it.
+	EngineCapabilityEgressHostAny EngineCapability = "egress_host_any"
+	// EngineCapabilityEgressGrantPush: the engine takes egress_grant
+	// (WsEgressGrantPayload): pending bindings added to a running
+	// sandbox's box at once, as a lookup answer's are, its lookup memo for
+	// their hosts forgotten. Any other engine gets them at the box's next
+	// lookup or start.
+	EngineCapabilityEgressGrantPush EngineCapability = "egress_grant_push"
+	// EngineCapabilityEgressPlaceholders: the engine's gateway puts a
+	// managed sandbox's binding in force with the placeholder the API
+	// sends (BoundSecret.Placeholder) and refuses a malformed one. Only a
+	// sandbox on such an engine is given its placeholders after start
+	// (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
+	// its own, which the API does not know.
+	EngineCapabilityEgressPlaceholders EngineCapability = "egress_placeholders"
+	// EngineCapabilityIsolationKey: the engine gives a task dispatched with
+	// an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+	// and caches of that key's own, and the app's code and installed
+	// packages read-only, so code the caller supplies cannot change what
+	// another key's runs load. A task of a version that runs its caller's
+	// code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+	// other engine would give it the app's shared dirs.
+	EngineCapabilityIsolationKey EngineCapability = "isolation_key"
 )
 
 // EngineCapabilities is a set of capabilities, kept as a list. Nil and
 // empty are the same: nothing beyond the base contract.
 type EngineCapabilities []EngineCapability
+
+// TakesForms reports whether an engine with c takes BoundForm.Body and
+// BoundForm.JWT (EngineCapabilityEgressForms).
+func (c EngineCapabilities) TakesForms() bool {
+	return c.Has(EngineCapabilityEgressForms)
+}
+
+// TakesHostSuffixes reports whether an engine with c reads a bound host
+// that begins with a dot as a suffix (EngineCapabilityEgressHostSuffix).
+func (c EngineCapabilities) TakesHostSuffixes() bool {
+	return c.Has(EngineCapabilityEgressHostSuffix)
+}
 
 // SpeaksGrants reports whether an engine with c speaks the grants wire:
 // pending bindings, fetch on first use, keep times, egress_revoke. The
@@ -4040,6 +4738,13 @@ const (
 	// ErrorCodeInOtherWorkspace: the resource lives in another workspace
 	// the caller belongs to and could open there (InOtherWorkspaceMeta).
 	ErrorCodeInOtherWorkspace ErrorCode = "in_other_workspace"
+	// ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+	// team they are not in, without the platform power that would have let
+	// them (it timed out, or was dropped to open user content). Anyone else
+	// gets the not found. The client offers to view as the team
+	// (StaffViewAvailableMeta): a recorded reason and the impersonation
+	// grant, then the request again.
+	ErrorCodeStaffViewAvailable ErrorCode = "staff_view_available"
 	// ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
 	// visibility asked for (models.VisibilityDeclarer): a task, a flow run
 	// or an engine is private or team, never org, public or unlisted.
@@ -4057,6 +4762,10 @@ const (
 	// the account.
 	ErrorCodeAccountDeactivated ErrorCode = "account_deactivated"
 	ErrorCodeAccountBanned      ErrorCode = "account_banned"
+	// ErrorCodeSSORequired (403): the account's organization enforces its
+	// SAML single sign-on, so a sign-in by any other method (magic link,
+	// OAuth) is refused. Sign in through the organization's SSO.
+	ErrorCodeSSORequired ErrorCode = "sso_required"
 	// ErrorCodePublishQuarantined (403): the account may not make the row
 	// public or unlisted yet: it is new (younger than 72 hours), its email
 	// is not verified, or it is flagged (abuse.CheckPublish). Meta is
@@ -4090,7 +4799,18 @@ const (
 	// team they are not a member of without a live impersonation grant.
 	// Clients stop viewing as the team on it.
 	ErrorCodeImpersonationReasonRequired ErrorCode = "impersonation_reason_required"
-	ErrorCodeMCPAuthExpired              ErrorCode = "mcp_auth_expired"
+	// ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+	// of its person's workspaces (X-Team-ID) named one they may not act as:
+	// not a member, removed, or the workspace archived or suspended. The
+	// token itself stands; a client goes back to a workspace it lists (GET
+	// /teams), or sends no X-Team-ID for the one it signed in to.
+	ErrorCodeWorkspaceNotMember ErrorCode = "workspace_not_member"
+	ErrorCodeMCPAuthExpired     ErrorCode = "mcp_auth_expired"
+	// ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
+	// its login for want of a scope (RFC 6750 insufficient_scope). The
+	// meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
+	// them to the login (POST /credentials/{provider}/scopes) mends it.
+	ErrorCodeMCPInsufficientScope ErrorCode = "mcp_insufficient_scope"
 	// Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
 	// platform admin's credential that carries no admin power reached an
 	// admin route; a CLI login gets it by elevating. CLISessionRequired
@@ -4144,6 +4864,10 @@ const (
 	// one, or a free app run without a balance. Meta is
 	// PaymentMethodRequiredMeta; clients send the user to BillingPage.
 	ErrorCodePaymentMethodRequired ErrorCode = "payment_method_required"
+	// ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+	// charge of a saved card; the message is its reason. Not a 402: the
+	// caller is not asked to pay first.
+	ErrorCodePaymentDeclined ErrorCode = "payment_declined"
 	// Form submissions (409): the form is not open, or its submit policy
 	// already holds the caller's submission.
 	ErrorCodeFormClosed       ErrorCode = "form_closed"
@@ -4158,6 +4882,14 @@ const (
 	// already has an open request for it.
 	ErrorCodeAlreadyEntitled ErrorCode = "already_entitled"
 	ErrorCodeRequestOpen     ErrorCode = "request_open"
+	// ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
+	// that owes nothing beyond its open invoices (GET /admin/invoices/preview
+	// shows the due amount).
+	ErrorCodeNothingToInvoice ErrorCode = "nothing_to_invoice"
+	// ErrorCodeNothingToGrant (400): a scope grant (POST /device/auth/grant,
+	// POST /apikeys/{id}/scopes) asked only for scopes the credential
+	// already holds.
+	ErrorCodeNothingToGrant ErrorCode = "nothing_to_grant"
 	// Authorization codes (device sign-in, admin elevation) (400): the code
 	// is unknown, already approved or denied, or past its expiry.
 	ErrorCodeInvalidCode      ErrorCode = "invalid_code"
@@ -4174,9 +4906,13 @@ const (
 	// listed in the store and its listing serves no reviewed version now,
 	// so a caller who does not own it is not served it. One answer whatever
 	// took it down.
-	ErrorCodeListingNotLive    ErrorCode = "listing_not_live"
-	ErrorCodeAppMaintenance    ErrorCode = "app_maintenance"
-	ErrorCodeInvalidTransition ErrorCode = "invalid_transition"
+	ErrorCodeListingNotLive ErrorCode = "listing_not_live"
+	// VersionNotReviewed (403): the caller named a version (a pin) of an
+	// app, agent or skill listed in the store that store review did not
+	// pass, and does not own it. Pin a reviewed version or @live.
+	ErrorCodeVersionNotReviewed ErrorCode = "version_not_reviewed"
+	ErrorCodeAppMaintenance     ErrorCode = "app_maintenance"
+	ErrorCodeInvalidTransition  ErrorCode = "invalid_transition"
 	// Maintenance (503, Retry-After): the platform is draining for
 	// maintenance (platform.maintenance) and the route starts new work.
 	// The message is the operator's; meta is MaintenanceMeta.
@@ -4215,6 +4951,12 @@ type InOtherWorkspaceMeta struct {
 	TeamID string `json:"team_id"`
 }
 
+// StaffViewAvailableMeta is the meta of a staff_view_available error: the
+// team that owns the row, to view as.
+type StaffViewAvailableMeta struct {
+	TeamID string `json:"team_id"`
+}
+
 // VisibilityNotAllowedMeta is the meta of a visibility_not_allowed error:
 // the resource, the visibility refused and the ones it may take.
 type VisibilityNotAllowedMeta struct {
@@ -4228,6 +4970,23 @@ type VisibilityNotAllowedMeta struct {
 // credential does not hold. The detail says what would hold it.
 type ScopeRefusedMeta struct {
 	RequiredScope Scope `json:"required_scope"`
+	// APIKeyID is the id of the API key the request was made with, when it
+	// was one and the scope is one a key may hold (insufficient_scope): its
+	// holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
+	// for another credential.
+	APIKeyID string `json:"api_key_id,omitempty"`
+}
+
+// MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
+// the server, the login provider to add scopes on, the scopes the server's
+// challenge asked for and its own explanation. Adding scopes re-authorizes
+// what the login holds along with these, so nothing held is lost.
+type MCPInsufficientScopeMeta struct {
+	Server      string   `json:"server"`
+	Provider    string   `json:"provider"`
+	Identifier  string   `json:"identifier,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Description string   `json:"description,omitempty"`
 }
 
 // PaymentMethodRequiredMeta is the meta of a payment_method_required error.
@@ -4294,16 +5053,6 @@ type ExecRunDTO struct {
 	OutputTruncated bool `json:"output_truncated"`
 }
 
-// ExecRunWaitDTO is a dispatch that waited for its run (POST
-// /remotes/{id}/execs?wait=N): the run as it was when it ended or the wait
-// ran out (a status that is not terminal: it is still going), with the last
-// MiB of each stream. The whole output is at GET /execs/{id}/output.
-type ExecRunWaitDTO struct {
-	Run    *ExecRunDTO `json:"run"`
-	Stdout string      `json:"stdout"`
-	Stderr string      `json:"stderr"`
-}
-
 // ExecRunOutputDTO is one sequenced chunk of a run's output.
 type ExecRunOutputDTO struct {
 	ID        string     `json:"id"`
@@ -4318,12 +5067,45 @@ type ExecRunOutputDTO struct {
 // entry point (POST /remotes/{id}/execs); the agent-initiated ACP path lands on
 // the same domain later.
 type ExecRunCreateRequest struct {
-	Command   string   `json:"command"`
-	Args      []string `json:"args,omitempty"`
-	Cwd       string   `json:"cwd,omitempty"`
-	Env       []string `json:"env,omitempty"`
-	Pty       bool     `json:"pty,omitempty"`
-	TimeoutMs int      `json:"timeout_ms,omitempty"`
+	Command string   `json:"command"`
+	Args    []string `json:"args,omitempty"`
+	Cwd     string   `json:"cwd,omitempty"`
+	Env     []string `json:"env,omitempty"`
+	// Stdin is written to the command's standard input, which is then
+	// closed. It is sent to the host and not stored: the run's record
+	// does not keep it. Not with Pty.
+	Stdin     string `json:"stdin,omitempty"`
+	Pty       bool   `json:"pty,omitempty"`
+	TimeoutMs int    `json:"timeout_ms,omitempty"`
+}
+
+// ExecCommand names a command an exec run gives the daemon.
+type ExecCommand string
+
+// ExecFSCommand is the command belt's daemon answers itself, with no
+// process and no shell: a file operation for the agent file tools. The
+// run's Args are the operation (read, write, edit, glob, grep) and the
+// path; its Stdin is an ExecFSInput as JSON.
+const ExecFSCommand ExecCommand = "belt:fs"
+
+// ExecFSInput is a file operation's input (ExecFSCommand).
+type ExecFSInput struct {
+	// read: the first line to return (1-based) and how many.
+	Offset int `json:"offset,omitempty"`
+	Limit  int `json:"limit,omitempty"`
+	// write
+	Content string `json:"content,omitempty"`
+	// edit
+	OldString  string `json:"old_string,omitempty"`
+	NewString  string `json:"new_string,omitempty"`
+	ReplaceAll bool   `json:"replace_all,omitempty"`
+	// glob and grep: the pattern. grep: Glob keeps only files it matches.
+	Pattern    string `json:"pattern,omitempty"`
+	Glob       string `json:"glob,omitempty"`
+	OutputMode string `json:"output_mode,omitempty"`
+	IgnoreCase bool   `json:"ignore_case,omitempty"`
+	Context    int    `json:"context_lines,omitempty"`
+	HeadLimit  int    `json:"head_limit,omitempty"`
 }
 
 // --------------------
@@ -4647,6 +5429,10 @@ type FormDTO struct {
 	Schema             json.RawMessage  `json:"schema"`
 	Status             FormStatus       `json:"status"`
 	SubmitPolicy       FormSubmitPolicy `json:"submit_policy"`
+	// NotifyOnSubmission emails the form's creator on each new submission;
+	// WeeklyDigest emails them a weekly summary. Both off by default.
+	NotifyOnSubmission bool `json:"notify_on_submission"`
+	WeeklyDigest       bool `json:"weekly_digest"`
 }
 
 // FormSubmissionDTO is one set of answers to a form.
@@ -4671,15 +5457,21 @@ type CreateFormRequest struct {
 	Schema       json.RawMessage  `json:"schema,omitempty"`
 	SubmitPolicy FormSubmitPolicy `json:"submit_policy,omitempty"`
 	Visibility   Visibility       `json:"visibility,omitempty"`
+	// NotifyOnSubmission and WeeklyDigest switch on the owner's emails
+	// (FormDTO); both default to off.
+	NotifyOnSubmission bool `json:"notify_on_submission,omitempty"`
+	WeeklyDigest       bool `json:"weekly_digest,omitempty"`
 }
 
 // UpdateFormRequest patches a form; nil fields are left as they are.
 type UpdateFormRequest struct {
-	Title        *string           `json:"title,omitempty"`
-	Description  *string           `json:"description,omitempty"`
-	Schema       json.RawMessage   `json:"schema,omitempty"`
-	Status       *FormStatus       `json:"status,omitempty"`
-	SubmitPolicy *FormSubmitPolicy `json:"submit_policy,omitempty"`
+	Title              *string           `json:"title,omitempty"`
+	Description        *string           `json:"description,omitempty"`
+	Schema             json.RawMessage   `json:"schema,omitempty"`
+	Status             *FormStatus       `json:"status,omitempty"`
+	SubmitPolicy       *FormSubmitPolicy `json:"submit_policy,omitempty"`
+	NotifyOnSubmission *bool             `json:"notify_on_submission,omitempty"`
+	WeeklyDigest       *bool             `json:"weekly_digest,omitempty"`
 }
 
 // SubmitFormRequest is one person's answers to a form. data is validated
@@ -4769,35 +5561,35 @@ type ChatTraceDTO struct {
 // source: instance.go
 // --------------------
 
-// InstanceDTO is the API representation of a cloud instance.
+// InstanceDTO is the API representation of a cloud instance. It has no
+// launch_configuration and no envs: the boot script carries the engine's
+// enrollment token (models.ToInstanceDTO).
 type InstanceDTO struct {
-	BaseModelDTO        `tstype:",extends"`
-	PermissionModelDTO  `tstype:",extends"`
-	Cloud               InstanceCloudProvider `json:"cloud"`
-	Name                string                `json:"name"`
-	Region              string                `json:"region"`
-	ShadeCloud          bool                  `json:"shade_cloud"`
-	ShadeInstanceType   string                `json:"shade_instance_type"`
-	CloudInstanceType   string                `json:"cloud_instance_type"`
-	CloudAssignedID     string                `json:"cloud_assigned_id"`
-	OS                  string                `json:"os,omitempty"`
-	SSHKeyID            string                `json:"ssh_key_id,omitempty"`
-	SSHUser             string                `json:"ssh_user"`
-	SSHPort             int                   `json:"ssh_port"`
-	IP                  string                `json:"ip"`
-	Status              InstanceStatus        `json:"status"`
-	CostEstimate        string                `json:"cost_estimate"`
-	HourlyPrice         int                   `json:"hourly_price"`
-	RentalType          InstanceRentalType    `json:"rental_type,omitempty"`
-	TemplateID          string                `json:"template_id,omitempty"`
-	VolumeIDs           []string              `json:"volume_ids,omitempty"`
-	Tags                []string              `json:"tags,omitempty"`
-	Configuration       any                   `json:"configuration,omitempty"`
-	LaunchConfiguration any                   `json:"launch_configuration,omitempty"`
-	AutoDelete          any                   `json:"auto_delete,omitempty"`
-	Alert               any                   `json:"alert,omitempty"`
-	VolumeMount         any                   `json:"volume_mount,omitempty"`
-	Envs                any                   `json:"envs,omitempty"`
+	BaseModelDTO       `tstype:",extends"`
+	PermissionModelDTO `tstype:",extends"`
+	Cloud              InstanceCloudProvider `json:"cloud"`
+	Name               string                `json:"name"`
+	Region             string                `json:"region"`
+	ShadeCloud         bool                  `json:"shade_cloud"`
+	ShadeInstanceType  string                `json:"shade_instance_type"`
+	CloudInstanceType  string                `json:"cloud_instance_type"`
+	CloudAssignedID    string                `json:"cloud_assigned_id"`
+	OS                 string                `json:"os,omitempty"`
+	SSHKeyID           string                `json:"ssh_key_id,omitempty"`
+	SSHUser            string                `json:"ssh_user"`
+	SSHPort            int                   `json:"ssh_port"`
+	IP                 string                `json:"ip"`
+	Status             InstanceStatus        `json:"status"`
+	CostEstimate       string                `json:"cost_estimate"`
+	HourlyPrice        int                   `json:"hourly_price"`
+	RentalType         InstanceRentalType    `json:"rental_type,omitempty"`
+	TemplateID         string                `json:"template_id,omitempty"`
+	VolumeIDs          []string              `json:"volume_ids,omitempty"`
+	Tags               []string              `json:"tags,omitempty"`
+	Configuration      any                   `json:"configuration,omitempty"`
+	AutoDelete         any                   `json:"auto_delete,omitempty"`
+	Alert              any                   `json:"alert,omitempty"`
+	VolumeMount        any                   `json:"volume_mount,omitempty"`
 }
 
 // InstanceTypeDTO is the API representation of a cloud instance type.
@@ -4904,6 +5696,15 @@ type InterruptDTO struct {
 	ResolvedData       json.RawMessage       `json:"resolved_data,omitempty"`
 	ExpiresAt          *time.Time            `json:"expires_at,omitempty"`
 	Meta               json.RawMessage       `json:"meta,omitempty"`
+	// Origin is the sub-agent that asked, on an interrupt a sub-agent's run
+	// raised. Shown on an ancestor chat (its pending_interrupts), ChatID
+	// is the sub-agent's chat, not the one read.
+	Origin *InterruptOrigin `json:"origin,omitempty"`
+	// Hold is what it does to the run of the chat it is read on while
+	// pending: "run" and that run waits for the answer, "none" and the run
+	// keeps working beside it. Empty on one raised before holds were
+	// stored.
+	Hold InterruptHold `json:"hold,omitempty"`
 }
 
 // --------------------
@@ -4997,7 +5798,7 @@ type KnowledgeVersionDTO struct {
 	Scope           []string          `json:"scope,omitempty"` // environment signals for project scoping
 	Metadata        map[string]string `json:"metadata,omitempty"`
 	Origin          string            `json:"origin,omitempty"`       // extraction provenance, e.g. "claude-code:853f9a75-..."
-	GeneratedBy     string            `json:"generated_by,omitempty"` // OKF actor: "claude-code/opus-4-6", "human:ok@inference.sh"
+	GeneratedBy     string            `json:"generated_by,omitempty"` // OKF actor: "claude-code/opus-4-6", "human:jane@example.com"
 	SourceURL       string            `json:"source_url,omitempty"`
 	MutationType    string            `json:"mutation_type,omitempty"`
 	VersionNotes    string            `json:"version_notes,omitempty"`
@@ -6157,6 +6958,10 @@ type KnowledgeCreateRequest struct {
 	Lifecycle   KnowledgeLifecycle `json:"lifecycle,omitempty"`
 	// Version content (inline — creates first version)
 	Version *KnowledgeVersionInput `json:"version,omitempty"`
+	// CreateOnly refuses a name already taken in the namespace: the request
+	// answers 409 name_conflict and the existing entry is left as it is.
+	// Without it, a taken name gets a new version of that entry.
+	CreateOnly bool `json:"create_only,omitempty"`
 }
 
 // KnowledgeVersionInput is the input shape for creating/updating a knowledge version.
@@ -6216,6 +7021,23 @@ type OAuthAuthorizeInfoResponse struct {
 	StepUpRequired bool         `json:"step_up_required"`
 	StepUpAction   StepUpAction `json:"step_up_action,omitempty"`
 	StepUpTarget   string       `json:"step_up_target,omitempty"`
+	// AlreadyGranted is the part of Scopes the caller already granted this
+	// client, for this team, with a grant that is still live: the consent
+	// page shows those as already granted and the rest as new. Empty for a
+	// client with no live grant.
+	AlreadyGranted []Scope `json:"already_granted,omitempty"`
+	// AllWorkspaces: the client is one of the platform's own apps whose
+	// token may act in every workspace the person belongs to, picked per
+	// request (X-Team-ID). The workspace picked on the consent page is the
+	// one it starts in. The consent page says so.
+	AllWorkspaces bool `json:"all_workspaces,omitempty"`
+	// AppAttested: this browser holds an authorize request for this client,
+	// redirect_uri, code_challenge and scope (all four query parameters)
+	// that the app proved with App Attest at GET /oauth/authorize. The
+	// consent page approves it without asking: its form posts the request
+	// as it came (the scope query parameter, the workspace it named) and
+	// the approval takes no step-up. Absent for any other request.
+	AppAttested bool `json:"app_attested,omitempty"`
 }
 
 // OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -6307,11 +7129,15 @@ const (
 	// RequirementTypeVariable: an environment variable the app declares
 	// under vars: that the team has not set and the app gives no default.
 	RequirementTypeVariable RequirementType = "variable"
+	// RequirementTypeNotGranted: asked with a sandbox's own token, the
+	// sandbox's owner has the login but has not added it to this sandbox
+	// (its egress grants). The box asks for it (SetupActionRequestGrant).
+	RequirementTypeNotGranted RequirementType = "not_granted"
 )
 
 // RequirementError represents a single missing requirement with actionable info
 type RequirementError struct {
-	Type    RequirementType `json:"type"`    // "secret" | "credential" | "scope"
+	Type    RequirementType `json:"type"`    // "secret" | "credential" | "scope" | "variable" | "not_granted"
 	Key     string          `json:"key"`     // The requirement key that's missing
 	Message string          `json:"message"` // Human-readable error message
 	Action  *SetupAction    `json:"action,omitempty"`
@@ -6327,6 +7153,14 @@ const (
 	// SetupActionAddVariable: set the team's variable RequirementError.Key
 	// (PUT /variables/{key}).
 	SetupActionAddVariable SetupActionType = "add_variable"
+	// SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+	// login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+	// sandbox credentials request <provider>).
+	SetupActionRequestGrant SetupActionType = "request_grant"
+	// SetupActionUpgradePlan: the requirement is met on a higher plan
+	// (Resource names the plan feature, e.g. feature:byok). The web app
+	// opens its upgrade dialog for Resource.
+	SetupActionUpgradePlan SetupActionType = "upgrade_plan"
 )
 
 // SetupAction provides actionable info for resolving a missing requirement
@@ -6342,9 +7176,14 @@ type SetupAction struct {
 	// ProviderWebsite is where the logo of a provider the platform does not
 	// list comes from; sent back when the keys are saved.
 	ProviderWebsite string `json:"provider_website,omitempty"`
-	// Instructions tell a person how to get what the provider's scheme
+	// Resource is the plan feature an upgrade_plan action unlocks.
+	Resource EntitlementResource `json:"resource,omitempty"`
+	// Instructions tell a person how to get what the provider
 	// asks for (markdown, links allowed).
 	Instructions string `json:"instructions,omitempty"`
+	// Or is another way to meet the requirement: an add_secret pasting
+	// the provider's key method instead of a connect (Slack's bot token).
+	Or *SetupAction `json:"or,omitempty"`
 }
 
 // Capability represents a credential capability that can be requested by apps
@@ -6486,6 +7325,11 @@ type WsSandboxStopPayload struct {
 	SandboxID    string `json:"sandbox_id"`
 	Generation   int64  `json:"generation"` // 0 stops whatever generation runs (orphan sweep)
 	GraceSeconds int    `json:"grace_seconds"`
+	// DiscardDisk: the stop deletes the box's disk instead of keeping it
+	// (a sandbox that does not keep its disk, KeepDisk false). An engine
+	// that did says so on the stopped status (DiskDiscarded); one that
+	// predates it ignores it and keeps the disk.
+	DiscardDisk bool `json:"discard_disk,omitempty"`
 }
 
 // WsSandboxStatusPayload is sandbox_status, engine to API, sent on every
@@ -6498,6 +7342,15 @@ type WsSandboxStatusPayload struct {
 	Error      string          `json:"error,omitempty"` // redacted, short
 	// Reason is why a failed box failed, when it is one the API acts on.
 	Reason SandboxBoxReason `json:"reason,omitempty"`
+	// DiskDiscarded, of a box that ended on a stop asked with DiscardDisk:
+	// the engine deleted its disk, so it keeps none of the sandbox. False
+	// when it kept the disk (it could not delete it, or predates it).
+	DiskDiscarded bool `json:"disk_discarded,omitempty"`
+	// Image is the box's image manifest (/etc/inference/sandbox.json, the
+	// image's own account of its OS, user, sudo and tools), sent with
+	// running. Absent from an engine that does not read it, or for an
+	// image without one.
+	Image json.RawMessage `json:"image,omitempty"`
 }
 
 // SandboxReport is one box in EngineTelemetry.Sandboxes: the whole set each
@@ -6545,6 +7398,19 @@ type StartSandboxRequest struct {
 	UpgradeImage bool `json:"upgrade_image,omitempty"`
 }
 
+// StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+type StopSandboxRequest struct {
+	// Force stops the box now, killing the commands still running on it.
+	// Without it the sandbox takes no new commands and stops once those
+	// running end, or after a grace of 2 minutes with them still running
+	// (status_reason says which it waits for).
+	Force bool `json:"force,omitempty"`
+	// KeepDisk, when set, changes the sandbox's keep_disk as PATCH does,
+	// before the stop: true keeps the disk across this stop and later
+	// ones, false drops it (also when the sandbox is stopped already).
+	KeepDisk *bool `json:"keep_disk,omitempty"`
+}
+
 // CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
 // defaults.
 type CreateSandboxRequest struct {
@@ -6576,6 +7442,11 @@ type CreateSandboxRequest struct {
 	// (INF-1251). Sizes left at zero take the snapshot's; the disk is never
 	// smaller than the snapshot's.
 	FromSnapshotID string `json:"from_snapshot_id,omitempty"`
+	// KeepDisk keeps the disk across a stop: the engine keeps it for 7
+	// days after the stop, and the next start goes back to it. Unset
+	// (false): a stop drops the disk, and the next start begins on a new
+	// one from the image, with the same id and remote.
+	KeepDisk bool `json:"keep_disk,omitempty"`
 	// APIScopes is the inference.sh access the box gets beyond running
 	// its remote: reads, apps:execute, files:write and apps:write, cut to
 	// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -6590,6 +7461,9 @@ type UpdateSandboxRequest struct {
 	// IdleTimeoutSeconds is as in CreateSandboxRequest. Changing it counts
 	// as activity.
 	IdleTimeoutSeconds *int `json:"idle_timeout_seconds,omitempty"`
+	// KeepDisk is as in CreateSandboxRequest. Set false on a stopped
+	// sandbox, the disk its engine keeps is dropped.
+	KeepDisk *bool `json:"keep_disk,omitempty"`
 }
 
 // SandboxCredentialMode is when a sandbox's login is given to its box.
@@ -6606,67 +7480,11 @@ const (
 	SandboxCredentialAsk SandboxCredentialMode = "ask"
 )
 
-// SandboxCredential is a login a sandbox's box gets: a requirement by
-// provider, as an app declares one, and when it is given (Mode, auto when
-// unset). It reads and writes as the requirement's fields plus "mode", so
-// a plain requirement is an auto one.
-type SandboxCredential struct {
-	CredentialRequirement `yaml:",inline"`
-	Mode                  SandboxCredentialMode `json:"mode,omitempty" yaml:"mode,omitempty"`
-}
-
-// Asks reports whether the login is given only once a person approves it.
-func (c SandboxCredential) Asks() bool {
-	return c.Mode == SandboxCredentialAsk
-}
-
-// EffectiveMode is the declaration's mode, never empty: unset is auto.
-func (c SandboxCredential) EffectiveMode() SandboxCredentialMode {
-	if c.Asks() {
-		return SandboxCredentialAsk
-	}
-	return SandboxCredentialAuto
-}
-
-// UnmarshalJSON reads the requirement (in any form it takes) and the mode:
-// the requirement's own reader would otherwise drop the mode.
-func (c *SandboxCredential) UnmarshalJSON(data []byte) error {
-	var mode struct {
-		Mode SandboxCredentialMode `json:"mode"`
-	}
-	if err := json.Unmarshal(data, &mode); err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, &c.CredentialRequirement); err != nil {
-		return err
-	}
-	c.Mode = mode.Mode
-	return nil
-}
-
-// UnmarshalYAML is UnmarshalJSON for YAML.
-func (c *SandboxCredential) UnmarshalYAML(unmarshal func(any) error) error {
-	var mode struct {
-		Mode SandboxCredentialMode `yaml:"mode"`
-	}
-	if err := unmarshal(&mode); err != nil {
-		return err
-	}
-	if err := unmarshal(&c.CredentialRequirement); err != nil {
-		return err
-	}
-	c.Mode = mode.Mode
-	return nil
-}
-
-// Validate refuses a mode other than auto and ask.
-func (c SandboxCredential) Validate() error {
-	switch c.Mode {
-	case "", SandboxCredentialAuto, SandboxCredentialAsk:
-		return nil
-	}
-	return fmt.Errorf("credential %s: mode is auto or ask, not %q", c.Slug, c.Mode)
-}
+// SandboxCredential is a login a sandbox's box gets: a credential
+// requirement, as an app or an agent declares one, whose Mode says when
+// it is given (auto when unset). The same type: a plain requirement is an
+// auto one.
+type SandboxCredential CredentialRequirement
 
 // SandboxDTO is the API response for a sandbox.
 type SandboxDTO struct {
@@ -6699,6 +7517,9 @@ type SandboxDTO struct {
 	// drop it sooner when its host runs short of disk.
 	DiskKept      bool       `json:"disk_kept"`
 	DiskKeptUntil *time.Time `json:"disk_kept_until,omitempty"`
+	// KeepDisk: a stop keeps the disk (DiskKept). False: a stop drops it,
+	// and the next start begins on a new disk from the image.
+	KeepDisk bool `json:"keep_disk"`
 	// IdleTimeoutSeconds stops the running box this long after
 	// LastActivityAt; 0 never does.
 	IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
@@ -6706,9 +7527,15 @@ type SandboxDTO struct {
 	// its box started, whichever is later.
 	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
 	// APIScopes are what the box may do with our API beyond running its
-	// remote: copied when it was made (CreateSandboxRequest.APIScopes, or
-	// its agent's), for its whole life. Absent or empty: nothing beyond the remote.
+	// remote, now: for a sandbox a person made, what its create asked
+	// (CreateSandboxRequest.APIScopes); for an agent's, what its run's
+	// agent version declares, cut to what the run's starter holds. Absent
+	// or empty: nothing beyond the remote.
 	APIScopes []Scope `json:"api_scopes,omitempty"`
+	// ImageManifest is what its box's image says it is (OS, user, sudo,
+	// tools and versions, what it leaves out), as the engine read it from
+	// the image; absent until a box of it has run on an engine that sends it.
+	ImageManifest json.RawMessage `json:"image_manifest,omitempty"`
 }
 
 // SandboxFileKind is what a path on a sandbox is.
@@ -6745,13 +7572,18 @@ type SandboxFileExportRequest struct {
 	Path string `json:"path"`
 }
 
-// SandboxFileTransferDTO answers an import or an export: the path on the
-// box, the platform file on the other side (its size is the file's), and,
-// for an export, a short-lived URL that downloads it.
+// SandboxFileTransferDTO answers an import or an export as soon as it is
+// started: the path on the box, the platform file on the other side (its
+// size is the file's), for an export a short-lived URL that downloads it,
+// and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+// transfer is done when it has exited 0; any other end failed, with the
+// reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+// (an empty file's export), done already.
 type SandboxFileTransferDTO struct {
-	Path        string   `json:"path"`
-	File        *FileDTO `json:"file,omitempty"`
-	DownloadURL string   `json:"download_url,omitempty"`
+	Path        string      `json:"path"`
+	File        *FileDTO    `json:"file,omitempty"`
+	DownloadURL string      `json:"download_url,omitempty"`
+	Run         *ExecRunDTO `json:"run,omitempty"`
 }
 
 // SandboxRange is what a sandbox may ask for of one size: the default
@@ -6873,6 +7705,8 @@ type ForkSandboxRequest struct {
 	// IdleTimeoutSeconds is as in CreateSandboxRequest; unset takes the
 	// source's.
 	IdleTimeoutSeconds *int `json:"idle_timeout_seconds,omitempty"`
+	// KeepDisk is as in CreateSandboxRequest; unset takes the source's.
+	KeepDisk *bool `json:"keep_disk,omitempty"`
 	// KeepSnapshot keeps the fork's snapshot as one of the workspace's
 	// (listed, deleted by hand). Unset, it is deleted once every fork has
 	// started or failed.
@@ -7058,6 +7892,7 @@ type SDKTypes struct {
 	_sandbox            SandboxDTO
 	_sandboxCreate      CreateSandboxRequest
 	_sandboxStart       StartSandboxRequest
+	_sandboxStop        StopSandboxRequest
 	_sandboxUpdate      UpdateSandboxRequest
 	_sandboxFile        SandboxFileEntry
 	_sandboxFileImport  SandboxFileImportRequest
@@ -7070,6 +7905,9 @@ type SDKTypes struct {
 	_sandboxForkResp    ForkSandboxResponse
 	_sandboxPortReq     SandboxPortRequest
 	_sandboxPortList    SandboxPortList
+	_sandboxGrantsAdd   AddSandboxGrantsRequest
+	_sandboxGrantReq    SandboxGrantRequestBody
+	_sandboxEnv         SandboxEnvResponse
 	_publication        PublicationDTO
 	_egressGrant        EgressGrantDTO
 	_engineUpdateReq    EngineUpdateRequest
@@ -7085,8 +7923,10 @@ type SDKTypes struct {
 	_chatDTO            ChatDTO
 	_chatSettings       ChatSettingsRequest
 	_chatSettingsDTO    ChatSettingsDTO
+	_chatProject        ChatProjectRequest
 	_chatStrictnessDTO  ChatStrictnessDTO
 	_chatAgentDTO       ChatAgentDTO
+	_chatAgentImpact    ChatAgentConfigImpact
 	_chatMsg            ChatMessageDTO
 	_graphNode          GraphNodeDTO
 	_createAgent        CreateAgentRequest
@@ -7136,6 +7976,10 @@ type SDKTypes struct {
 	_skillStoreListing  SkillStoreListingDTO
 	_instanceType       InstanceTypeDTO
 	_instancePriceHist  InstancePriceHistoryPointDTO
+	// A chat's background jobs (GET /chats/{id}/agent-jobs, POST
+	// /agent-jobs/{id}/stop)
+	_agentJob  AgentJobDTO
+	_agentJobs AgentJobsResponse
 	// Auth/keys
 	_apiKeyDTO      ApiKeyDTO
 	_createApiKey   CreateApiKeyRequest
@@ -7145,13 +7989,25 @@ type SDKTypes struct {
 	_deviceAuthInit DeviceAuthInitRequest
 	_deviceAuthResp DeviceAuthResponse
 	_deviceAuthPoll DeviceAuthPollResponse
+	// An app's browser panel signed in from its OAuth token (web handoff)
+	_webHandoffReq        WebHandoffRequest
+	_webHandoffResp       WebHandoffResponse
+	_webHandoffRedeemReq  WebHandoffRedeemRequest
+	_webHandoffRedeemResp WebHandoffRedeemResponse
 	// Admin elevation of a CLI login (belt admin elevate)
 	_adminElevateReq    AdminElevateRequest
 	_adminElevateResp   AdminElevateResponse
 	_adminElevStatus    AdminElevationStatus
 	_adminElevationDrop AdminElevationDropResponse
+	// More scopes for an existing credential (belt auth grant, Add access)
+	_scopeGrantReq    ScopeGrantRequest
+	_scopeGrantResp   ScopeGrantResponse
+	_deviceAuthDeny   DeviceAuthDenyRequest
+	_deviceAuthDenied DeviceAuthDenyResponse
+	_apiKeyScopeGrant ApiKeyScopeGrantRequest
 	// Teams
 	_me               MeResponse // GET /me: current user and team
+	_pinsOrder        PinsOrderRequest
 	_teamCreate       TeamCreateRequest
 	_teamSetup        TeamSetupRequest
 	_teamMemberDTO    TeamMemberDTO
@@ -7177,6 +8033,7 @@ type SDKTypes struct {
 	// Requirements
 	_checkReqs     CheckRequirementsRequest
 	_checkReqsResp CheckRequirementsResponse
+	_agentReqsResp AgentRequirementsResponse
 	// Entitlements
 	_entitlementDTO     EntitlementDTO
 	_featureAccess      FeatureAccess
@@ -7192,8 +8049,10 @@ type SDKTypes struct {
 	_teamRoleRequiredMeta  TeamRoleRequiredMeta
 	_publishQuarantined    PublishQuarantinedMeta
 	_scopeRefusedMeta      ScopeRefusedMeta
+	_mcpInsufficientScope  MCPInsufficientScopeMeta
 	_paymentMethodReqdMeta PaymentMethodRequiredMeta
 	_inOtherWorkspaceMeta  InOtherWorkspaceMeta
+	_staffViewAvailable    StaffViewAvailableMeta
 	_visibilityNotAllowed  VisibilityNotAllowedMeta
 	// Response envelope
 	_responseMessage ResponseMessage
@@ -7421,6 +8280,7 @@ type EngineTypes struct {
 	_wsEgressRevoke    WsEgressRevokePayload
 	_wsEgressRevokeAck WsEgressRevokeAckPayload
 	_wsEgressAnswer    WsEgressAnswerPayload
+	_wsEgressGrant     WsEgressGrantPayload
 	// The egress wire (POST /engines/{id}/egress/resolve and /hosts,
 	// INF-1173): the engine imports these rather than typing them again.
 	_egressResolveReq  EgressResolveRequest
@@ -7430,6 +8290,7 @@ type EngineTypes struct {
 	_egressTrigger     EgressTrigger
 	_egressObserved    EgressObserved
 	_egressStatus      EgressStatus
+	_egressNotSwapped  EgressNotSwappedReason
 	_engineCapability  EngineCapability
 	// Engine registration + internal API
 	_engineRegReq  EngineRegisterRequest
@@ -7460,7 +8321,7 @@ type EngineTypes struct {
 	_integDTO           CredentialDTO
 	_vaultDTO           VaultDTO
 	_credentialDTO      CredentialDTO
-	// The providers catalogue and a company's tree (admin, read by the CLI)
+	// The company catalogue and a company's tree (admin, read by the CLI)
 	_providerDTO       CompanyDTO
 	_providerTreeDTO   CompanyTreeDTO
 	_skillResolve      SkillResolveResult
@@ -7529,10 +8390,12 @@ type ExecRunTypes struct {
 	_execRun    ExecRunDTO
 	_execOutput ExecRunOutputDTO
 	_execCreate ExecRunCreateRequest
-	_execWait   ExecRunWaitDTO
 	_execStatus ExecRunStatus
 	_execStream ExecStream
 	_execReqBy  ExecRequestedBy
+	// The file operation belt's daemon answers (ExecFSCommand).
+	_execCommand ExecCommand
+	_execFSInput ExecFSInput
 }
 
 // --------------------
@@ -7558,6 +8421,7 @@ type RemoteTypes struct {
 	_execSignal    WsRemoteExecSignal
 	_execOutput    WsRemoteExecOutput
 	_execExit      WsRemoteExecExit
+	_execAck       WsRemoteExecAck
 	_termOpen      WsRemoteTerminalOpen
 	_termInput     WsRemoteTerminalInput
 	_termResize    WsRemoteTerminalResize
@@ -7665,10 +8529,64 @@ type BoundSecret struct {
 	// value filled in. false: the request already carried the login, and
 	// the host's answer stands.
 	Resend bool `json:"resend,omitempty"`
+	// H2: the value's provider is used over HTTP/2 (gRPC; the recipe's
+	// AuthMethod.Transport, BoundKey.H2). The gateway offers a sandbox h2
+	// only at the hosts of such a binding, and HTTP/1.1 alone at every
+	// other bound host. Sent with the binding, pending or not: the
+	// gateway decides at the sandbox's TLS hello, before any value is
+	// fetched. Only an engine reporting EngineCapabilityEgressH2 gets a
+	// task with such a key; any other engine ignores the field.
+	H2 bool `json:"h2,omitempty"`
+	// Placeholder is what the sandbox holds for Name in place of the
+	// value: the API's for a managed sandbox's binding
+	// (sandboxplaceholder.For), the same at every start, lookup answer and
+	// egress_grant, and the one each remote_exec's Env and GET
+	// /sandboxes/{id}/env give. Sent only to an engine reporting
+	// EngineCapabilityEgressPlaceholders; empty for a task's, and the
+	// engine makes its own. A binding already in force keeps its own.
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// NeedsForms reports whether b is sent in a form only an engine reporting
+// EngineCapabilityEgressForms takes: its value goes in bodies, or signs a
+// token.
+func (b BoundSecret) NeedsForms() bool {
+	return b.Form != nil && (b.Form.Body || b.Form.JWT != nil)
+}
+
+// SignAlgorithm is the signing algorithm b's value is a secret key for
+// (BoundForm.Sign), "" for none: b is sent only to an engine reporting
+// EngineCapabilityEgressSign of it.
+func (b BoundSecret) SignAlgorithm() string {
+	if b.Form == nil || b.Form.Sign == nil {
+		return ""
+	}
+	return b.Form.Sign.Algorithm
+}
+
+// NeedsHostSuffix reports whether one of b's hosts is a suffix entry
+// (".example.com": every host under the domain), which only an engine
+// reporting EngineCapabilityEgressHostSuffix reads as one.
+func (b BoundSecret) NeedsHostSuffix() bool {
+	return slices.ContainsFunc(b.Hosts, isHostSuffix)
+}
+
+// NeedsHostAny reports whether b is a binding for any host (its hosts
+// are BoundHostAny), which only an engine reporting
+// EngineCapabilityEgressHostAny is sent. Such a binding is always
+// pending: its value is given per host, by the egress decision.
+func (b BoundSecret) NeedsHostAny() bool {
+	return isHostAny(b.Hosts)
 }
 
 // BoundForm is how a bound value goes on a request: in Header, as Scheme
-// says, or as the query parameter Query.
+// says, or as the query parameter Query. A form naming neither writes no
+// credential of its own (a key that travels in the body alone).
+//
+// Body and JWT are sent only to an engine reporting
+// EngineCapabilityEgressForms (BoundSecret.NeedsForms,
+// EngineCapabilities.Takes): any other engine is not sent the binding at
+// all, never the value in another form.
 type BoundForm struct {
 	// Header is the header the value goes in ("Authorization",
 	// "x-api-key").
@@ -7681,7 +8599,78 @@ type BoundForm struct {
 	// Query is the query parameter the value goes in, for a provider that
 	// takes it there.
 	Query string `json:"query,omitempty"`
+	// Body: the value also replaces its placeholder in the body of a
+	// request to the binding's hosts (a key sent as a field of a JSON or
+	// form body). The gateway reads text bodies of at most 1 MiB for it
+	// and refuses one it cannot read whole. false: a body is content, and
+	// a placeholder in it leaves as it is.
+	Body bool `json:"body,omitempty"`
+	// JWT: the value is a signing key and never leaves the gateway. A
+	// token signed with it, as JWT says, goes wherever the value would:
+	// in the placeholder's place, and in Header as Scheme says.
+	JWT *BoundJWT `json:"jwt,omitempty"`
+	// Sign: the value is a secret key and never leaves the gateway.
+	// Requests to the binding's hosts that the run's client signed with
+	// the placeholders of the pair are signed again with it, as Sign says.
+	// Sent only to an engine reporting the algorithm's capability
+	// (EngineCapabilityEgressSign).
+	Sign *BoundSign `json:"sign,omitempty"`
 }
+
+// BoundSign is the request signature a binding's value is the secret key
+// of (BoundForm.Sign): the name of the bound secret of the same run that
+// holds the access key id, the region and service, and the signature as
+// data, resolved from the credential's recipe (shared.AuthMethodSign): the
+// gateway's algorithm by name and its parameters (shared.SignParams says
+// what each does). The engine implements the algorithm and knows no
+// vendor: a preset added here needs no engine release.
+type BoundSign struct {
+	Algorithm      string   `json:"algorithm"`
+	AccessKey      string   `json:"access_key"`
+	Region         string   `json:"region,omitempty"`
+	Service        string   `json:"service,omitempty"`
+	Label          string   `json:"label,omitempty"`
+	KeyPrefix      string   `json:"key_prefix,omitempty"`
+	Scope          []string `json:"scope,omitempty"`
+	DateFormat     string   `json:"date_format,omitempty"`
+	TimeHeader     string   `json:"time_header,omitempty"`
+	TimeFormat     string   `json:"time_format,omitempty"`
+	HashHeader     string   `json:"hash_header,omitempty"`
+	UnsignedHeader string   `json:"unsigned_header,omitempty"`
+	SignedHeaders  []string `json:"signed_headers,omitempty"`
+	HeaderValues   string   `json:"header_values,omitempty"`
+	URI            string   `json:"uri,omitempty"`
+	Host           string   `json:"host,omitempty"`
+	TokenHeader    string   `json:"token_header,omitempty"`
+}
+
+// BoundJWT is the token a binding's value signs (BoundForm.JWT): a JWT
+// with the header {"alg": Alg, "typ": "JWT"} and the claims iss (Issuer),
+// exp (now + TTL), nbf (now - NotBefore, when set) and Claims. The
+// gateway signs one per binding and sends it until shortly before it
+// expires.
+type BoundJWT struct {
+	// Alg is the signature. BoundJWTHS256 is the only one: another joins
+	// with a capability of its own, so no engine is asked for one it does
+	// not make.
+	Alg BoundJWTAlg `json:"alg"`
+	// Issuer is the iss claim: a value of the binding's credential
+	// (Kling's access key), filled when the binding gets its value.
+	Issuer string `json:"iss,omitempty"`
+	// TTL is the token's lifetime in seconds: exp is now + TTL.
+	TTL int `json:"ttl"`
+	// NotBefore is how many seconds before now nbf is set, for a host
+	// whose clock runs behind; 0 writes no nbf.
+	NotBefore int `json:"nbf,omitempty"`
+	// Claims are claims added as they are; iss, exp and nbf win.
+	Claims map[string]string `json:"claims,omitempty"`
+}
+
+// BoundJWTAlg is a token's signature (BoundJWT.Alg).
+type BoundJWTAlg string
+
+// BoundJWTHS256 is HMAC-SHA256 keyed by the binding's value.
+const BoundJWTHS256 BoundJWTAlg = "HS256"
 
 // BoundScheme is how a value is written in its header (BoundForm.Scheme).
 type BoundScheme string
@@ -7718,6 +8707,12 @@ const (
 	// its login, Observed saying what the gateway saw. Sent by
 	// egress_decide engines.
 	EgressTriggerFetch EgressTrigger = "fetch"
+	// EgressTriggerNotSwapped is no ask: the engine's gateway reports that
+	// a request to Host left with binding Name's placeholder (or the
+	// marker) not swapped for its value, or was refused, for a reason only
+	// the gateway knows (NotSwapped). The API writes its egress.not_swapped
+	// audit line and decides nothing from it.
+	EgressTriggerNotSwapped EgressTrigger = "not_swapped"
 	// EgressTriggerPlaceholder: a request carrying binding Name's
 	// placeholder.
 	EgressTriggerPlaceholder EgressTrigger = "placeholder"
@@ -7764,6 +8759,73 @@ const (
 	EgressObservedHostRejected EgressObserved = "host_rejected"
 )
 
+// EgressNotSwappedReason is why a request's credential placeholder (or the
+// marker) was not swapped for its value: the reason of the API's
+// egress.not_swapped audit line, one line per decision. The closed set is
+// here; the API decides the reasons it answers with, the engine's gateway
+// reports the ones only it sees (EngineReported).
+type EgressNotSwappedReason string
+
+// Valid reports whether r is one of the reasons above.
+func (r EgressNotSwappedReason) Valid() bool {
+	switch r {
+	case EgressNotSwappedPending, EgressNotSwappedDeclined, EgressNotSwappedRevoked, EgressNotSwappedBlocked, EgressNotSwappedUnattended, EgressNotSwappedLoginGone, EgressNotSwappedNoLogin, EgressNotSwappedNotGranted, EgressNotSwappedHostNotBound, EgressNotSwappedNoBinding, EgressNotSwappedUnavailable:
+		return true
+	}
+	return false
+}
+
+// EngineReported reports whether an engine may report r
+// (EgressTriggerNotSwapped): the reasons its gateway alone sees. The rest
+// are the API's own decisions, which it logs where it makes them.
+func (r EgressNotSwappedReason) EngineReported() bool {
+	switch r {
+	case EgressNotSwappedPending, EgressNotSwappedUnavailable, EgressNotSwappedHostNotBound, EgressNotSwappedNoBinding:
+		return true
+	}
+	return false
+}
+
+const (
+	// EgressNotSwappedPending: a person was asked and nobody answered
+	// before the request's hold ended, so it went without the value.
+	// Reported by the engine, whose hold it is; the API answers it itself
+	// only to an engine that holds by its own clock.
+	EgressNotSwappedPending EgressNotSwappedReason = "pending"
+	// EgressNotSwappedDeclined: the person asked, or the owner's approver,
+	// declined it.
+	EgressNotSwappedDeclined EgressNotSwappedReason = "declined"
+	// EgressNotSwappedRevoked: the owner revoked the scope's grant.
+	EgressNotSwappedRevoked EgressNotSwappedReason = "revoked"
+	// EgressNotSwappedBlocked: the owner's rules deny it (a SecretSend
+	// deny, a rule that changed), or it is a platform key toward a host it
+	// is never sent to, never asked about.
+	EgressNotSwappedBlocked EgressNotSwappedReason = "blocked"
+	// EgressNotSwappedUnattended: a person would be asked and nobody can
+	// be (an unattended run).
+	EgressNotSwappedUnattended EgressNotSwappedReason = "unattended"
+	// EgressNotSwappedLoginGone: the login that gave it is gone (deleted,
+	// disconnected, no longer the owner's, expired, short of its scopes).
+	EgressNotSwappedLoginGone EgressNotSwappedReason = "login_gone"
+	// EgressNotSwappedNoLogin: the owner has no login of the provider.
+	EgressNotSwappedNoLogin EgressNotSwappedReason = "no_login"
+	// EgressNotSwappedNotGranted: the scope neither has nor may be given
+	// the login (no grant, no declaration, no offer).
+	EgressNotSwappedNotGranted EgressNotSwappedReason = "not_granted"
+	// EgressNotSwappedHostNotBound: the value is not bound for this host
+	// (the login's or the secret's hosts, a port no send goes to; on the
+	// engine, another host's placeholder or one bound over TLS only on
+	// plain HTTP).
+	EgressNotSwappedHostNotBound EgressNotSwappedReason = "host_not_bound"
+	// EgressNotSwappedNoBinding: nothing binds the name at the host (on
+	// the engine, a placeholder or marker no binding of the sandbox owns).
+	EgressNotSwappedNoBinding EgressNotSwappedReason = "no_binding"
+	// EgressNotSwappedUnavailable: the value could not be had: the API
+	// could not be asked or kept answering retry until the hold ended
+	// (engine), or the value read was empty (API).
+	EgressNotSwappedUnavailable EgressNotSwappedReason = "unavailable"
+)
+
 // EgressStatus is the answer to a fetch (EgressResolveResponse.Status).
 type EgressStatus string
 
@@ -7805,6 +8867,10 @@ type EgressResolveRequest struct {
 	Observed EgressObserved `json:"observed,omitempty"`
 	// Name is the binding the request matched, if any.
 	Name string `json:"name,omitempty"`
+	// NotSwapped is, for EgressTriggerNotSwapped, why the gateway left
+	// binding Name's placeholder unswapped at Host (an engine-reported
+	// reason).
+	NotSwapped EgressNotSwappedReason `json:"not_swapped,omitempty"`
 }
 
 // EgressResolveResponse is the values asked for as dispatch sends
@@ -7825,7 +8891,10 @@ type EgressResolveResponse struct {
 	HoldOffMs int `json:"hold_off_ms,omitempty"`
 	// MaxHoldMs is, for pending_approval and retry, the longest the
 	// request is held from its first ask; past it the gateway sends it
-	// without a login. Sent to egress_decide engines.
+	// without a login. For pending_approval it is what is left of the
+	// ask's hold window (which runs from the ask, not the request), 1 when
+	// the window is over: not held, sent now. Never 0 for those statuses.
+	// Sent to egress_decide engines.
 	MaxHoldMs int `json:"max_hold_ms,omitempty"`
 	// Reason is, for EgressStatusDeclined, the text the gateway answers
 	// the refused request with, naming the provider by its display name
@@ -8061,6 +9130,10 @@ type SystemInfo struct {
 	// HostCPU is how the host runs its CPUs (INF-1244); nil off Linux
 	// and from engines that predate it.
 	HostCPU *HostCPU `json:"host_cpu,omitempty"`
+	// Sandbox is the OS sandbox a remote's daemon confines commands with
+	// (Landlock on Linux, Seatbelt on macOS), as it found it at startup;
+	// nil from engines and from daemons that predate it.
+	Sandbox *RemoteSandbox `json:"sandbox,omitempty"`
 }
 
 func (s SystemInfo) Value() (driver.Value, error) {
@@ -8069,6 +9142,30 @@ func (s SystemInfo) Value() (driver.Value, error) {
 
 func (s *SystemInfo) Scan(value any) error {
 	return JSONScan(s, value, "SystemInfo")
+}
+
+// RemoteSandbox is what a remote's daemon can enforce of a run's file rules
+// (WsRemoteExecStart.FileRules) in the kernel.
+type RemoteSandbox struct {
+	// Mechanism is "landlock" (Linux), "seatbelt" (macOS) or "none".
+	Mechanism string `json:"mechanism"`
+	// Version is the mechanism's version when it has one: the Landlock ABI
+	// ("abi 6").
+	Version string `json:"version,omitempty"`
+	// Available says commands with file rules run confined. When false,
+	// Reason says why, and they run unconfined unless Required.
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	// Required is the owner's choice (belt remote start --require-sandbox):
+	// a run with file rules the daemon cannot enforce is refused.
+	Required bool `json:"required,omitempty"`
+	// MountNS says denied paths are covered in a mount view of the
+	// program's own (Linux, where unprivileged user namespaces are
+	// allowed): exact, and the folder holding one still takes new files.
+	// False with Landlock means Landlock alone, which leaves such a folder
+	// unable to take a new entry; NoMountNS says why.
+	MountNS   bool   `json:"mount_ns,omitempty"`
+	NoMountNS string `json:"no_mount_ns,omitempty"`
 }
 
 // HostCPU is how a host runs its CPUs: the settings that make the same
@@ -8287,6 +9384,14 @@ type TaskDTO struct {
 	Egress         *TaskEgress `json:"egress,omitempty"`
 	SessionID      *string     `json:"session_id,omitempty"`
 	SessionTimeout *int        `json:"session_timeout,omitempty"`
+	// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+	AffinityOwner string `json:"affinity_owner,omitempty"`
+	// IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+	// dispatch.
+	IsolationKey string `json:"isolation_key,omitempty"`
+	// WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+	// dispatch.
+	WorkerImage string `json:"worker_image,omitempty"`
 }
 
 // TaskDispatchPayload is the minimal task representation sent to engines for
@@ -8307,12 +9412,27 @@ type TaskDispatchPayload struct {
 	WorkerID       *string          `json:"worker_id,omitempty"`
 	SessionID      *string          `json:"session_id,omitempty"`
 	SessionTimeout *int             `json:"session_timeout,omitempty"`
+	// AffinityOwner is AffinityKey.Owner.
+	AffinityOwner string `json:"affinity_owner,omitempty"`
+	// IsolationKey names the isolated world the engine gives this run: its
+	// own writable app dirs and caches, shared with no run of another key.
+	// Empty is the app's shared dirs. Set for a run of an app that runs its
+	// caller's code (AppSandbox.RunsUserCode), to an opaque keyed digest
+	// of the run's team and user (not AffinityOwner: a refreshed token
+	// keeps the same world); an engine that takes one advertises the
+	// "isolation_key" capability.
+	IsolationKey string `json:"isolation_key,omitempty"`
 	// Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
 	AppName    string            `json:"app_name"`
 	Repository string            `json:"repository"`
 	Kernel     string            `json:"kernel"`
 	AppEnv     map[string]string `json:"app_env,omitempty"`
 	GPUCount   int               `json:"gpu_count"`
+	// WorkerImage is the image the task's worker runs in, pinned to its
+	// digest (the platform's images.worker_cpu or images.worker_gpu, by
+	// GPUCount). Empty is the engine's built-in default. A warm worker
+	// made of another image is not reused for the task.
+	WorkerImage string `json:"worker_image,omitempty"`
 	// Sandbox is the app version's declared sandbox exceptions, which the
 	// engine enforces. Always sent: the empty value is the hardened default
 	// (models.AppVersion.SandboxDeclared).
@@ -8323,7 +9443,7 @@ type TaskDispatchPayload struct {
 // dispatch fields into the nested App/AppVersion pointers that the engine's
 // internal pipeline expects.
 func (d TaskDispatchPayload) ToDTO() TaskDTO {
-	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
+	return TaskDTO{BaseModelDTO: BaseModelDTO{ID: d.ID, ShortID: d.ShortID}, PermissionModelDTO: PermissionModelDTO{UserID: d.UserID, TeamID: d.TeamID}, Status: d.Status, AppID: d.AppID, AppVersionID: d.AppVersionID, Function: d.Function, Input: d.Input, Setup: d.Setup, WorkerID: d.WorkerID, SessionID: d.SessionID, SessionTimeout: d.SessionTimeout, AffinityOwner: d.AffinityOwner, IsolationKey: d.IsolationKey, WorkerImage: d.WorkerImage, App: &AppDTO{Name: d.AppName}, AppVersion: &AppVersionDTO{Repository: d.Repository, Kernel: d.Kernel, Env: d.AppEnv, RequiredResources: AppResources{GPU: AppGPUResource{Count: d.GPUCount}}, Sandbox: d.Sandbox}}
 }
 
 // TaskResultDTO is a slim response for task run/result endpoints.
@@ -8448,6 +9568,12 @@ type TeamRelationDTO struct {
 	Username       string    `json:"username"`
 	AvatarURL      string    `json:"avatar_url"`
 	SetupCompleted bool      `json:"setup_completed"`
+}
+
+// PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+// order: it reorders, and pins or unpins in bulk.
+type PinsOrderRequest struct {
+	IDs []string `json:"ids"`
 }
 
 // --------------------
@@ -8856,10 +9982,48 @@ type VaultDTO struct {
 	Name               string `json:"name"`
 	Description        string `json:"description,omitempty"`
 	IsDefault          bool   `json:"is_default"`
+	// Inherit is the highest ladder rung a run on this vault falls back to
+	// after the vault's own logins and secrets: "none" (its own only),
+	// "org" (then the org's), "platform" (then the org's, then the
+	// platform's paid keys).
+	Inherit string `json:"inherit"`
 	// Members of this vault, counted on list and get so callers do not have
 	// to fetch both collections to render a summary.
 	CredentialCount int `json:"credential_count"`
 	SecretCount     int `json:"secret_count"`
+}
+
+// --------------------
+// source: web_handoff.go
+// --------------------
+
+// WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+// an app signed in with OAuth (maku) gives its browser panel a web session
+// from its access token.
+type WebHandoffRequest struct {
+	// RedirectTo is where the panel lands once signed in: a path on the
+	// app, or a URL on it. Empty or refused: the app's home.
+	RedirectTo string `json:"redirect_to,omitempty"`
+}
+
+// WebHandoffResponse is a handoff code and the app URL that redeems it.
+// Open URL as it is in the panel: it carries the code in its fragment. The
+// code is single use and lapses at ExpiresAt (a minute).
+type WebHandoffResponse struct {
+	Code      string    `json:"code"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// WebHandoffRedeemRequest redeems a handoff code (POST
+// /auth/web-handoff/redeem, from the app's /auth/handoff page).
+type WebHandoffRedeemRequest struct {
+	Code string `json:"code"`
+}
+
+// WebHandoffRedeemResponse is where the signed-in panel goes next.
+type WebHandoffRedeemResponse struct {
+	RedirectTo string `json:"redirect_to"`
 }
 
 // --------------------
@@ -8968,6 +10132,7 @@ const (
 	WSEventEgressRevoke            WSEventType = "egress_revoke"
 	WSEventEgressRevokeAck         WSEventType = "egress_revoke_ack"
 	WSEventEgressAnswer            WSEventType = "egress_answer"
+	WSEventEgressGrant             WSEventType = "egress_grant"
 	// WSEventWorkerRelease is API → engine (WsWorkerReleasePayload): end a
 	// sized app worker (INF-1159), evicted or idle past its keep time.
 	WSEventWorkerRelease WSEventType = "worker_release"
@@ -9145,6 +10310,9 @@ const (
 	WSEventRemoteExecSignal WSEventType = "remote_exec_signal"
 	WSEventRemoteExecOutput WSEventType = "remote_exec_output"
 	WSEventRemoteExecExit   WSEventType = "remote_exec_exit"
+	// Remote -> server: the answer to a start frame that asked for one
+	// (WsRemoteExecStart.Ack), before any of the run's output.
+	WSEventRemoteExecAck WSEventType = "remote_exec_ack"
 	// Server -> remote: drive a PTY session.
 	WSEventRemoteTerminalOpen   WSEventType = "remote_terminal_open"
 	WSEventRemoteTerminalInput  WSEventType = "remote_terminal_input"
@@ -9217,16 +10385,52 @@ type WsRemoteHeartbeatPayload struct {
 
 // WsRemoteExecStart asks the remote to start a command as a durable exec run,
 // e.g. Command "bash", Args ["-c","ls"]. The command runs as the daemon's user
-// in Cwd, Env appended to the daemon's env. Output streams back as sequenced
-// WsRemoteExecOutput frames, not a captured blob.
+// in Cwd, Env appended to the daemon's env, Stdin on its standard input.
+// Output streams back as sequenced WsRemoteExecOutput frames, not a
+// captured blob.
 type WsRemoteExecStart struct {
 	ExecRunID string   `json:"exec_run_id"`
 	Command   string   `json:"command"`
 	Args      []string `json:"args,omitempty"`
 	Cwd       string   `json:"cwd,omitempty"`
 	Env       []string `json:"env,omitempty"`
+	Stdin     string   `json:"stdin,omitempty"`
 	Pty       bool     `json:"pty,omitempty"`
 	TimeoutMs int      `json:"timeout_ms,omitempty"`
+	// FileRules are the Workspace rules in force for this run on this
+	// remote, for the daemon to enforce in the kernel where the files are
+	// opened (Landlock, Seatbelt). A file operation (ExecFSCommand) carries
+	// them too, and runs in a confined process of its own when it does.
+	// Nil when no Workspace rule applies; a daemon that predates the field
+	// ignores it.
+	FileRules *ExecFileRules `json:"file_rules,omitempty"`
+	// Ack asks the daemon to answer the frame (WsRemoteExecAck) when it
+	// takes the run or turns it away as busy; the run is running only once
+	// it has. Set only for a daemon that answers (Remote.AcksExecStart); one
+	// that predates the field ignores it.
+	Ack bool `json:"ack,omitempty"`
+}
+
+// WsRemoteExecAck answers a WsRemoteExecStart that asked (Ack): the daemon
+// took the run, which now runs, or, Busy, took nothing because it is
+// draining for an update, so the run waits for its slot again. A run the
+// daemon refuses for good (execution disabled) ends with WsRemoteExecExit.
+type WsRemoteExecAck struct {
+	ExecRunID string `json:"exec_run_id"`
+	Busy      bool   `json:"busy,omitempty"`
+}
+
+// ExecFileRules is the file access a run is confined to: everything is
+// readable except Deny; writes are open, or, when Listed, only inside Write
+// (and the machine's temporary folders). Entries are Workspace patterns as
+// written (~/x/**, /abs/**, **/name, name); the daemon resolves them.
+type ExecFileRules struct {
+	// Listed says some layer lists folders for this remote; Write is then
+	// the listed folders the policy allows, possibly none.
+	Listed bool     `json:"listed,omitempty"`
+	Write  []string `json:"write,omitempty"`
+	// Deny are the folders and files no read or write may reach.
+	Deny []string `json:"deny,omitempty"`
 }
 
 // WsRemoteExecSignal asks the remote to terminate a running exec (cancel/kill).
@@ -9265,6 +10469,9 @@ type WsRemoteTerminalOpen struct {
 	Cwd       string   `json:"cwd,omitempty"`
 	Cols      uint16   `json:"cols,omitempty"`
 	Rows      uint16   `json:"rows,omitempty"`
+	// FileRules confine the shell and everything started from it, as
+	// WsRemoteExecStart.FileRules confine a run.
+	FileRules *ExecFileRules `json:"file_rules,omitempty"`
 }
 
 // WsRemoteTerminalInput carries keystrokes toward a running PTY.
@@ -9404,6 +10611,11 @@ type WsRemoteSessionOpen struct {
 	// comes back to the api as a WsRemoteSessionToolCall. A daemon older
 	// than caller tools ignores them.
 	Tools []Tool `json:"tools,omitempty"`
+	// FileRules confine the harness and every tool it runs, as
+	// WsRemoteExecStart.FileRules confine a run, from the open on: a
+	// session already live keeps the rules it opened with. The harness's
+	// own folders (~/.claude, ~/.codex) stay writable under a listing.
+	FileRules *ExecFileRules `json:"file_rules,omitempty"`
 }
 
 // WsRemoteSessionPrompt sends a user message into a chat's session. RunID is
@@ -9846,6 +11058,61 @@ func (s *A2UISurface) RootComponent() *A2UIComponent {
 }
 
 // --------------------
+// source: agent_job.go
+// --------------------
+
+// AgentJobKind is what a background job wraps: the run it started and no
+// longer waits on.
+type AgentJobKind string
+
+const (
+	// AgentJobKindAgent is a sub-agent: the job's resource is its sub-chat.
+	AgentJobKindAgent AgentJobKind = "agent"
+	// AgentJobKindApp is an app run: the job's resource is its task.
+	AgentJobKindApp AgentJobKind = "app"
+	// AgentJobKindExec is a command on a remote: the job's resource is its
+	// exec run.
+	AgentJobKindExec AgentJobKind = "exec"
+)
+
+// AgentJobStatus is where a background job stands. A job starts running and
+// ends once, in one of the other four.
+type AgentJobStatus string
+
+// IsTerminal reports whether the job has ended.
+func (s AgentJobStatus) IsTerminal() bool {
+	switch s {
+	case AgentJobStatusCompleted, AgentJobStatusFailed, AgentJobStatusCancelled, AgentJobStatusTimedOut:
+		return true
+	}
+	return false
+}
+
+// Background is how the job ended, as the chat's background event carries
+// it (ChatBackgroundEvent.Status); empty while it runs.
+func (s AgentJobStatus) Background() BackgroundStatus {
+	switch s {
+	case AgentJobStatusCompleted:
+		return BackgroundCompleted
+	case AgentJobStatusFailed:
+		return BackgroundFailed
+	case AgentJobStatusCancelled:
+		return BackgroundCancelled
+	case AgentJobStatusTimedOut:
+		return BackgroundTimedOut
+	}
+	return ""
+}
+
+const (
+	AgentJobStatusRunning   AgentJobStatus = "running"
+	AgentJobStatusCompleted AgentJobStatus = "completed"
+	AgentJobStatusFailed    AgentJobStatus = "failed"
+	AgentJobStatusCancelled AgentJobStatus = "cancelled"
+	AgentJobStatusTimedOut  AgentJobStatus = "timed_out"
+)
+
+// --------------------
 // source: agent_run_dead.go
 // --------------------
 
@@ -10006,7 +11273,7 @@ const (
 
 // AuthMethodKind is how a provider authenticates: the kinds of an OpenAPI
 // Security Scheme Object (oauth2, apiKey, http), named the same so a
-// vendor's spec maps onto a scheme without translation.
+// vendor's spec maps onto a method without translation.
 type AuthMethodKind string
 
 const (
@@ -10025,7 +11292,7 @@ const (
 	legacyKindOAuth2AuthorizationCode AuthMethodKind = "oauth2_authorization_code"
 )
 
-// AuthMethodFlow is the OAuth 2.0 grant an oauth2 scheme uses.
+// AuthMethodFlow is the OAuth 2.0 grant an oauth2 method uses.
 type AuthMethodFlow string
 
 const (
@@ -10038,7 +11305,7 @@ const (
 	AuthMethodFlowClientCredentials AuthMethodFlow = "client_credentials"
 )
 
-// AuthMethodAPIKeyIn is where an api_key scheme's key travels.
+// AuthMethodAPIKeyIn is where an api_key method's key travels.
 type AuthMethodAPIKeyIn string
 
 const (
@@ -10046,7 +11313,15 @@ const (
 	AuthMethodAPIKeyInQuery  AuthMethodAPIKeyIn = "query"
 )
 
-// AuthMethodHTTPScheme is the Authorization scheme of an http scheme.
+// AuthMethodTransport is the protocol a provider's API is spoken in, when
+// it matters to where a run may go (AuthMethod.Transport).
+type AuthMethodTransport string
+
+// AuthMethodTransportH2 is HTTP/2: gRPC, or an API that takes nothing
+// else.
+const AuthMethodTransportH2 AuthMethodTransport = "h2"
+
+// AuthMethodHTTPScheme is the Authorization scheme of an http method.
 type AuthMethodHTTPScheme string
 
 const (
@@ -10055,7 +11330,7 @@ const (
 )
 
 // SecretField is one value a person pastes to connect an api_key or http
-// scheme: its vault key and how the form asks for it. Several fields make
+// method: its vault key and how the form asks for it. Several fields make
 // a multi-secret provider (Kling's access and secret key).
 type SecretField struct {
 	Key         string `json:"key" yaml:"key"`
@@ -10063,10 +11338,94 @@ type SecretField struct {
 	Placeholder string `json:"placeholder,omitempty" yaml:"placeholder,omitempty"`
 	Sensitive   bool   `json:"sensitive,omitempty" yaml:"sensitive,omitempty"`
 	Optional    bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
+	// Plain marks a value that is not a secret (a bucket, a project id),
+	// written by the provider's recipe or row: the one way a field reaches
+	// a run as plain configuration (authmethods.RowSettings). A field not
+	// marked is a secret, whatever its name; Sensitive and Plain together
+	// are refused.
+	Plain bool `json:"plain,omitempty" yaml:"plain,omitempty"`
 	// Pattern, when set, is a regular expression (RE2) a saved value must
 	// match, so a pasted login link or the wrong key is refused on save
 	// instead of failing the first run ("^sk-ant-oat01-").
 	Pattern string `json:"pattern,omitempty" yaml:"pattern,omitempty"`
+}
+
+// IsPlain reports whether f is marked not a secret: Plain, and not
+// Sensitive (the two together are refused on save; read, Sensitive wins).
+// The one reading of the mark.
+func (f SecretField) IsPlain() bool {
+	return f.Plain && !f.Sensitive
+}
+
+// AuthMethodSign is one key pair a method signs requests with
+// (AuthMethod.Sign), and how: which of the method's fields is the access
+// key id (sent in the clear, in the request's Authorization) and which
+// the secret key, the hosts the pair signs toward, and the signature
+// itself as data. Preset names a vendor's parameter set (SignPresets); a
+// parameter written out overrides the preset's, and with no preset the
+// recipe writes them all. The engines' egress gateway implements the
+// algorithm; the vendor is these parameters.
+type AuthMethodSign struct {
+	// Preset is a built-in parameter set: "volc-v4" (Volcengine, BytePlus)
+	// or "tc3" (Tencent Cloud). Empty: the parameters below say it all.
+	Preset string `json:"preset,omitempty" yaml:"preset,omitempty"`
+	// KeyID and Secret are the keys of the two fields: the access key id
+	// and the secret key.
+	KeyID  string `json:"key_id" yaml:"key_id"`
+	Secret string `json:"secret" yaml:"secret"`
+	// Region and Service fill the scope's {region} and {service} terms, as
+	// the vendor names them for Hosts ("ap-southeast-1", "ark"). Each is
+	// required when the scope has its term and refused when it does not.
+	Region  string `json:"region,omitempty" yaml:"region,omitempty"`
+	Service string `json:"service,omitempty" yaml:"service,omitempty"`
+	// Hosts are the hosts this pair signs toward, each exact; empty is
+	// the method's Hosts. One of the two is required.
+	Hosts []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
+	// The parameters (SignParams says what each does). The four that may
+	// be empty on purpose are pointers: "" overrides a preset's value,
+	// absent keeps it.
+	Algorithm      string   `json:"algorithm,omitempty" yaml:"algorithm,omitempty"`
+	Label          string   `json:"label,omitempty" yaml:"label,omitempty"`
+	KeyPrefix      *string  `json:"key_prefix,omitempty" yaml:"key_prefix,omitempty"`
+	Scope          []string `json:"scope,omitempty" yaml:"scope,omitempty"`
+	DateFormat     string   `json:"date_format,omitempty" yaml:"date_format,omitempty"`
+	TimeHeader     string   `json:"time_header,omitempty" yaml:"time_header,omitempty"`
+	TimeFormat     string   `json:"time_format,omitempty" yaml:"time_format,omitempty"`
+	HashHeader     *string  `json:"hash_header,omitempty" yaml:"hash_header,omitempty"`
+	UnsignedHeader *string  `json:"unsigned_header,omitempty" yaml:"unsigned_header,omitempty"`
+	SignedHeaders  []string `json:"signed_headers,omitempty" yaml:"signed_headers,omitempty"`
+	HeaderValues   string   `json:"header_values,omitempty" yaml:"header_values,omitempty"`
+	URI            string   `json:"uri,omitempty" yaml:"uri,omitempty"`
+	Host           string   `json:"host,omitempty" yaml:"host,omitempty"`
+	TokenHeader    *string  `json:"token_header,omitempty" yaml:"token_header,omitempty"`
+}
+
+// AuthMethodJWTAlg is a token's signature (AuthMethodJWT.Alg).
+type AuthMethodJWTAlg string
+
+// AuthMethodJWTHS256 is HMAC-SHA256 keyed by the signing field's value.
+const AuthMethodJWTHS256 AuthMethodJWTAlg = "HS256"
+
+// AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
+// JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
+// (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
+// when set) and Claims, signed with Secret's value.
+type AuthMethodJWT struct {
+	// Key is the name a run presents as its bearer: the one placeholder it
+	// holds. A login holding a value under Key itself sends that value
+	// instead (a static API key); it need not be one of Fields.
+	Key string           `json:"key" yaml:"key"`
+	Alg AuthMethodJWTAlg `json:"alg" yaml:"alg"`
+	// Secret is the field whose value signs; Issuer the field whose value
+	// is the iss claim, "" for none. Neither is ever given to a run.
+	Secret string `json:"secret" yaml:"secret"`
+	Issuer string `json:"issuer,omitempty" yaml:"issuer,omitempty"`
+	// TTL is the token's lifetime in seconds, at most a day; NotBefore is
+	// how many seconds before now nbf is set, 0 for no nbf.
+	TTL       int `json:"ttl" yaml:"ttl"`
+	NotBefore int `json:"nbf,omitempty" yaml:"nbf,omitempty"`
+	// Claims are claims added as they are; iss, exp and nbf win.
+	Claims map[string]string `json:"claims,omitempty" yaml:"claims,omitempty"`
 }
 
 // AuthMethodClientAuth is how client_id/client_secret reach the token
@@ -10127,6 +11486,33 @@ type AuthMethodRevoke struct {
 	ClientAuth bool `json:"client_auth,omitempty"`
 }
 
+// AuthMethodKeyCheck is a call that asks the provider whether a pasted key
+// works and whose it is (Slack's auth.test). The method's first required
+// field goes on it as the method sends it (In, ParamName, ValuePrefix),
+// to a URL on one of the method's Hosts. A 4xx answer refuses the key, as
+// does OK not rendering "true"; a 5xx or no answer is the provider's
+// failure, not the key's. Templates read the JSON answer as
+// {{response.*}} and its headers, lower-cased, as {{headers.*}}.
+type AuthMethodKeyCheck struct {
+	URL string `json:"url" yaml:"url"`
+	// Method is GET or POST; default GET.
+	Method string `json:"method,omitempty" yaml:"method,omitempty"`
+	// OK must render "true" for a key to be accepted, for a provider that
+	// refuses with a 200 ("{{response.ok}}"). Empty: any 2xx accepts it.
+	OK string `json:"ok,omitempty" yaml:"ok,omitempty"`
+	// Error is the provider's reason for a refusal ("{{response.error}}").
+	Error string `json:"error,omitempty" yaml:"error,omitempty"`
+	// Name is the account the key acts as, shown on its login.
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
+	// BotScopes are the scopes granted to a key that is a bot's, comma or
+	// space separated ("{{headers.x-oauth-scopes}}"): its login holds them
+	// as a sign-in that installs the bot does (BotScopePrefix).
+	BotScopes string `json:"bot_scopes,omitempty" yaml:"bot_scopes,omitempty"`
+	// Metadata is what the login stores about the account, by key, as an
+	// oauth2 method's Metadata.
+	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+}
+
 // AuthMethodAppKey is one key of the OAuth app a login goes through. The
 // client id and secret are implied (PREFIX_CLIENT_ID, PREFIX_CLIENT_SECRET);
 // listing them only overrides their label and placeholder. Other keys
@@ -10142,13 +11528,20 @@ type AuthMethodAppKey struct {
 	Sensitive   bool   `json:"sensitive,omitempty"`
 	// Optional is implied for every name but client_id and client_secret.
 	Optional bool `json:"optional,omitempty"`
+	// Token marks a key that is a token of its own, sent as
+	// Authorization: Bearer to the method's hosts (Slack's bot token): a
+	// run given it holds a placeholder, bound to Hosts like the login's
+	// access token. A key that never travels (a signing secret) is not one.
+	Token bool `json:"token,omitempty"`
 }
 
 // AuthMethodLookup is a call made after the token exchange, with the new
-// access token as bearer; its decoded response becomes a document root of
-// its name for the identity, metadata and later lookups ({user.email},
-// {resources.0.id}). userinfo_url is shorthand for the lookup named user.
-// URL, body and headers are templates.
+// access token where Token says; its decoded response becomes a document
+// root of its name for the identity, metadata and later lookups
+// ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+// lookup named user. URL, body and headers are templates that never read
+// the token: code puts it on the call as Token says, and sends the call
+// only to a host the method's token is sent to.
 type AuthMethodLookup struct {
 	Name   string `json:"name"`
 	URL    string `json:"url"`
@@ -10158,6 +11551,50 @@ type AuthMethodLookup struct {
 	Body        string            `json:"body,omitempty"`
 	ContentType string            `json:"content_type,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
+	// Token is how the call carries the access token. Empty = bearer.
+	Token AuthMethodLookupToken `json:"token,omitempty"`
+}
+
+// AuthMethodLookupToken is how a lookup's call carries the access token.
+type AuthMethodLookupToken string
+
+const (
+	AuthMethodLookupTokenBearer AuthMethodLookupToken = "bearer"
+	AuthMethodLookupTokenBare   AuthMethodLookupToken = "bare"
+	AuthMethodLookupTokenOAuth  AuthMethodLookupToken = "oauth"
+	// AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+	// path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+	AuthMethodLookupTokenPath AuthMethodLookupToken = "path"
+)
+
+// AuthMethodBot is the provider's bot user, installed by the sign-in into
+// the workspace the person signs in to (Slack's bot scopes on the same
+// authorize as the user's). The token it yields is that workspace's bot,
+// the login's own: stored with the login (its bot_token secret), never the
+// OAuth app's, and read in env as {{bot_token}}.
+type AuthMethodBot struct {
+	// ScopeParam is the authorize param the bot's scopes travel in, apart
+	// from the login's (Slack: "scope", next to user_scope). Bot scopes are
+	// named with BotScopePrefix wherever scopes are (Scopes, a capability,
+	// a request) and sent here without it.
+	ScopeParam string `json:"scope_param" yaml:"scope_param"`
+	// Scopes are the bot's scopes, each named with BotScopePrefix: what
+	// installing the bot asks for (a capability names them; a login made
+	// without them is asked for them when a run needs its bot). Not asked
+	// for by default: a first connect stays read-only.
+	Scopes []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
+	// Token is the bot's token in the token exchange's document
+	// ({{token.bot.access_token}}); blank when the exchange installed no
+	// bot.
+	Token string `json:"token" yaml:"token"`
+	// GrantedScopes is the bot scopes the exchange granted, in the same
+	// document, comma or space separated; the login holds each with
+	// BotScopePrefix. Empty: the bot scopes asked for, once a token came.
+	GrantedScopes string `json:"granted_scopes,omitempty" yaml:"granted_scopes,omitempty"`
+	// Hosts are the exact hosts the bot token is sent to: every env key
+	// reading {{bot_token}} is bound to them (authmethod.HostBinder), so a
+	// run behind the egress gateway holds a placeholder. Empty: env as is.
+	Hosts []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
 }
 
 // AuthMethodCapability is something an app can ask for from this provider,
@@ -10190,12 +11627,17 @@ type AuthMethodCapability struct {
 //	                           is the userinfo lookup
 //	expires_at, metadata.*, app.*   env only: the token's expiry (RFC 3339),
 //	                           the stored metadata, the app's extra keys
+//	bot_token                  env only: the bot the login installed (Bot)
 //
 // Array elements are indexed: {{resources.0.id}}. {{a|b}} takes the first
 // path present. A template none of whose placeholders resolve renders "":
 // omitted from env and metadata, blank as identifier or name.
 type AuthMethod struct {
 	Kind AuthMethodKind `json:"kind" yaml:"kind"`
+	// Instructions tell a person how to get what this method asks for
+	// (markdown). Set on a method beside another (Slack's bot token beside
+	// its sign-in): the provider's own instructions are the other's.
+	Instructions string `json:"instructions,omitempty" yaml:"instructions,omitempty"`
 	// Flow is the oauth2 grant; empty means authorization_code.
 	Flow AuthMethodFlow `json:"flow,omitempty" yaml:"flow,omitempty"`
 	// Fields are what a person pastes (api_key and http kinds).
@@ -10206,20 +11648,54 @@ type AuthMethod struct {
 	In          AuthMethodAPIKeyIn `json:"in,omitempty" yaml:"in,omitempty"`
 	ParamName   string             `json:"param_name,omitempty" yaml:"param_name,omitempty"`
 	ValuePrefix string             `json:"value_prefix,omitempty" yaml:"value_prefix,omitempty"`
+	// InBody says an api_key key also travels in the body of a request to
+	// Hosts (a field of a JSON or form body): the egress gateway replaces
+	// the key's placeholder there too, toward Hosts only. With no In, the
+	// key goes in the body alone. It needs Hosts; without them the key is
+	// an environment variable as before.
+	InBody bool `json:"in_body,omitempty" yaml:"in_body,omitempty"`
+	// KeyCheck asks the provider about a pasted key before it is stored.
+	// None: the fields' patterns are the only check.
+	KeyCheck *AuthMethodKeyCheck `json:"key_check,omitempty" yaml:"key_check,omitempty"`
 	// Scheme and BearerFormat describe an http kind's Authorization header.
 	Scheme       AuthMethodHTTPScheme `json:"scheme,omitempty" yaml:"scheme,omitempty"`
 	BearerFormat string               `json:"bearer_format,omitempty" yaml:"bearer_format,omitempty"`
 	// Hosts are the hosts the credential's value is sent to, each exact
-	// ("api.anthropic.com", "db.example.com:5432"): the key a person
-	// pastes, or an oauth2 scheme's access token. A scheme with hosts
+	// ("api.anthropic.com", "db.example.com:5432"), or, beginning with a
+	// dot, every host under a domain (".example.com": api.example.com and
+	// api.eu1.example.com, never example.com itself; the domain is never
+	// a top-level domain or a registry's suffix such as ".co.uk", and may
+	// be a company's shared domain such as ".googleapis.com", a broad
+	// destination; models.ValidHostSuffix): the key a person
+	// pastes, or an oauth2 method's access token. A method with hosts
 	// binds its secrets: a run behind the egress gateway holds a
 	// placeholder for each, and the gateway puts the value in only on the
 	// way to these hosts (authmethod.HostBinder). Empty: the secrets are
-	// environment variables, as they were. A catalogued provider's hosts
-	// come from the catalog when the row names none.
-	Hosts                 []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
-	AuthorizationEndpoint string   `json:"authorization_endpoint,omitempty" yaml:"authorization_endpoint,omitempty"`
-	Scopes                []string `json:"scopes,omitempty" yaml:"scopes,omitempty"` // requested by default; a connect request may override (RequiredScopes stay)
+	// environment variables, as they were. Nothing but the row says them:
+	// a row gets its provider's seed hosts when it is created.
+	Hosts []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
+	// Sign says the provider takes no key: each request is signed with a
+	// key pair of Fields (Volcengine and BytePlus, Tencent Cloud). Each
+	// entry binds one pair for signing and says how the signature is made
+	// (a preset, or its parameters): a run behind the egress gateway holds
+	// a placeholder for both halves, its client signs with them, and the
+	// gateway signs the request again with the real pair toward the
+	// entry's hosts only. The secret key is never an environment variable.
+	// api_key kind.
+	Sign []AuthMethodSign `json:"sign,omitempty" yaml:"sign,omitempty"`
+	// JWT says the provider takes a short-lived token the client signs
+	// with a key of Fields (Kling): the egress gateway signs it, and a run
+	// holds one placeholder, JWT.Key's, which leaves as the token toward
+	// Hosts. The signing fields are never given to a run. api_key kind.
+	JWT *AuthMethodJWT `json:"jwt,omitempty" yaml:"jwt,omitempty"`
+	// Transport says the provider's API is spoken over HTTP/2
+	// (AuthMethodTransportH2: gRPC), so a run given one of the method's
+	// bound secrets goes only to an engine whose egress gateway speaks it
+	// (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
+	// Hosts, as InBody does.
+	Transport             AuthMethodTransport `json:"transport,omitempty" yaml:"transport,omitempty"`
+	AuthorizationEndpoint string              `json:"authorization_endpoint,omitempty" yaml:"authorization_endpoint,omitempty"`
+	Scopes                []string            `json:"scopes,omitempty" yaml:"scopes,omitempty"` // requested by default; a connect request may override (RequiredScopes stay)
 	// ScopeAliases are shorthand a caller may write for a provider scope
 	// ("gmail.send" → "https://www.googleapis.com/auth/gmail.send"). They
 	// are accepted on input only: credentials, capabilities and allowed
@@ -10234,8 +11710,9 @@ type AuthMethod struct {
 	// authorize URL and the token body; default "client_id" (TikTok:
 	// "client_key").
 	ClientIDParam string `json:"client_id_param,omitempty" yaml:"client_id_param,omitempty"`
-	// ExtraAuthorizeParams are appended to the authorize URL verbatim
-	// (Google's access_type=offline). AddScopesParams override them when
+	// ExtraAuthorizeParams are appended to the authorize URL (Google's
+	// access_type=offline). Values are templates ({{application_id}} from
+	// the app's extra keys); one that renders blank is left out. AddScopesParams override them when
 	// re-authorizing for more scopes (Google's include_granted_scopes).
 	ExtraAuthorizeParams map[string]string `json:"extra_authorize_params,omitempty" yaml:"extra_authorize_params,omitempty"`
 	AddScopesParams      map[string]string `json:"add_scopes_params,omitempty" yaml:"add_scopes_params,omitempty"`
@@ -10256,6 +11733,13 @@ type AuthMethod struct {
 	// email and profile; X's users.read and offline.access). In the
 	// provider's own names, like Scopes. Empty = only what was asked for.
 	RequiredScopes []string `json:"required_scopes,omitempty" yaml:"required_scopes,omitempty"`
+	// ScopeParams are authorize params sent when a scope is asked for, by
+	// that scope (Discord's bot: the permissions the bot gets in the server
+	// it is added to). They override ExtraAuthorizeParams.
+	ScopeParams map[string]map[string]string `json:"scope_params,omitempty" yaml:"scope_params,omitempty"`
+	// Bot is the provider's bot user, installed into the signed-in
+	// workspace by the same authorize (Slack). Nil: none.
+	Bot *AuthMethodBot `json:"bot,omitempty" yaml:"bot,omitempty"`
 	// IncrementalAddScopes: re-authorizing for more scopes asks only for
 	// the new ones (plus RequiredScopes), and the provider returns a token
 	// that also covers what the login already holds (Google, with
@@ -10273,7 +11757,7 @@ type AuthMethod struct {
 	Issuer                                     string `json:"issuer,omitempty" yaml:"issuer,omitempty"`
 	AuthorizationResponseIssParameterSupported bool   `json:"authorization_response_iss_parameter_supported,omitempty" yaml:"authorization_response_iss_parameter_supported,omitempty"`
 	// Callback is the name of the redirect URI the app was registered with
-	// (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+	// (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
 	// whose clients are registered once for many slugs share one (an MCP
 	// server's dynamically registered client and the Client ID Metadata
 	// Document name the "mcp" callback); the flow's provider then comes
@@ -10290,6 +11774,18 @@ type AuthMethod struct {
 	RevocationEndpoint string                 `json:"revocation_endpoint,omitempty" yaml:"revocation_endpoint,omitempty"`
 	ClientAuth         AuthMethodClientAuth   `json:"client_auth,omitempty" yaml:"client_auth,omitempty"`     // empty = basic
 	TokenRequest       AuthMethodTokenRequest `json:"token_request,omitempty" yaml:"token_request,omitempty"` // empty = form
+	// TokenParams are fields added to a token request, by its grant_type,
+	// for a server that wants more than RFC 6749's (Basecamp's
+	// type=web_server on the code exchange, type=refresh on a refresh).
+	// Values are templates. Empty = none.
+	TokenParams map[string]map[string]string `json:"token_params,omitempty" yaml:"token_params,omitempty"`
+	// ExchangeGrant is a grant the token a code buys is traded for at once,
+	// at the token endpoint, for a server whose sign-in hands out a token
+	// that lasts hours and no refresh token (Meta's fb_exchange_token: a
+	// 1-2 hour token for a 60-day one). Its fields are
+	// TokenParams[ExchangeGrant], which read the first answer as
+	// {{token.access_token}}. The login keeps the second token. Empty = none.
+	ExchangeGrant string `json:"exchange_grant,omitempty" yaml:"exchange_grant,omitempty"`
 	// Headers go on every request to the provider (User-Agent for Reddit,
 	// Notion-Version); values are templates ({{client_id}} for Twitch's
 	// Client-Id).
@@ -10298,7 +11794,15 @@ type AuthMethod struct {
 	// not the RFC 6749 shape (Slack's nested authed_user). Empty = standard.
 	TokenResponseHook string            `json:"token_response_hook,omitempty" yaml:"token_response_hook,omitempty"`
 	Refresh           AuthMethodRefresh `json:"refresh,omitempty" yaml:"refresh,omitempty"`
-	Revoke            *AuthMethodRevoke `json:"revoke,omitempty" yaml:"revoke,omitempty"`
+	// RefreshNarrows says a refresh naming some of a login's scopes answers
+	// a token for those alone (RFC 6749 §6), and the refresh token stays
+	// good when used: a run that needs fewer scopes than its login holds is
+	// handed such a token (authmethod.Narrower). Google. Not Entra, whose
+	// token holds every scope consented for its resource whatever the
+	// refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+	// a refresh.
+	RefreshNarrows bool              `json:"refresh_narrows,omitempty" yaml:"refresh_narrows,omitempty"`
+	Revoke         *AuthMethodRevoke `json:"revoke,omitempty" yaml:"revoke,omitempty"`
 	// UserInfoURL is fetched with the new access token; the response is the
 	// identity document (user.*). UserInfoURLPath instead reads that URL
 	// from a path within the token response (Salesforce's "id"). Lookups
@@ -10361,6 +11865,58 @@ func (s *AuthMethod) WireScopes(scopes []string) []string {
 	return out
 }
 
+// IsBotScope reports whether scope is one of the bot's (BotScopePrefix),
+// for a method whose bot has scopes of its own. The prefix is spelled out:
+// gotypegen copies this method into the generated types, not the constant.
+func (s *AuthMethod) IsBotScope(scope string) bool {
+	return s.Bot != nil && s.Bot.ScopeParam != "" && strings.HasPrefix(scope, "bot:")
+}
+
+// KeyCheckError is why s.KeyCheck may not be its check, "" when it may:
+// an https URL on one of s's Hosts, the only ones its key is sent to,
+// called with GET or POST. A Basic pair is two values and a key sent only
+// in a body has no place on the call, so neither is checked.
+func (s *AuthMethod) KeyCheckError() string {
+	c := s.KeyCheck
+	if c == nil {
+		return ""
+	}
+	if s.Kind == AuthMethodHTTP && s.Scheme == AuthMethodHTTPBasic {
+		return "key_check is not supported for a basic pair"
+	}
+	if s.InBody && s.In == "" {
+		return "key_check needs a method whose key goes in a header or query"
+	}
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "key_check.url must be an https URL"
+	}
+	if m := strings.ToUpper(c.Method); m != "" && m != "GET" && m != "POST" {
+		return "key_check.method must be GET or POST"
+	}
+	for _, h := range s.Hosts {
+		if strings.EqualFold(h, u.Host) {
+			return ""
+		}
+	}
+	return "key_check.url must be on one of the method's hosts: the key is sent only there"
+}
+
+// BotScopes are the scopes installing the bot asks for (Bot.Scopes). None
+// for a method without a bot of its own scopes.
+func (s *AuthMethod) BotScopes() []string {
+	if s.Bot == nil || s.Bot.ScopeParam == "" {
+		return nil
+	}
+	var out []string
+	for _, sc := range s.WireScopes(s.Bot.Scopes) {
+		if s.IsBotScope(sc) {
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
 // FlowOrDefault is the oauth2 grant: authorization_code unless the spec
 // says otherwise.
 func (s *AuthMethod) FlowOrDefault() AuthMethodFlow {
@@ -10370,7 +11926,7 @@ func (s *AuthMethod) FlowOrDefault() AuthMethodFlow {
 	return s.Flow
 }
 
-// IsOAuth2 reports whether the spec is an OAuth 2.0 scheme (any flow).
+// IsOAuth2 reports whether the spec is an OAuth 2.0 method (any flow).
 func (s *AuthMethod) IsOAuth2() bool {
 	return s.Kind == AuthMethodOAuth2
 }
@@ -10781,6 +12337,10 @@ type ChatBackgroundEvent struct {
 	ExitCode *int             `json:"exit_code,omitempty"`
 	// ToolInvocationID is the tool call that started it.
 	ToolInvocationID string `json:"tool_invocation_id,omitempty"`
+	// AgentJobID is set when the work was a background job the agent
+	// started here (models.AgentJob), not work a harness left running;
+	// TaskID then carries the same id.
+	AgentJobID string `json:"agent_job_id,omitempty"`
 }
 
 // RunEndReason is why a run that completed ended the way it did, when its
@@ -11044,6 +12604,9 @@ func (s ExecRunStatus) ExecRunTerminal() bool {
 }
 
 const (
+	// ExecRunStatusQueued: created and waiting for one of its remote's
+	// running slots (execrun.MaxRunning).
+	ExecRunStatusQueued  ExecRunStatus = "queued"
 	ExecRunStatusPending ExecRunStatus = "pending"
 	ExecRunStatusRunning ExecRunStatus = "running"
 	ExecRunStatusExited  ExecRunStatus = "exited"
@@ -11316,10 +12879,19 @@ const (
 	ResourceTypeKnowledge ResourceType = "knowledge"
 	ResourceTypeApp       ResourceType = "app"
 	ResourceTypeAgent     ResourceType = "agent"
+	ResourceTypeArtifact  ResourceType = "artifact"
 )
 
 // GraphEdgeType defines the type of edge relationship
 type GraphEdgeType string
+
+// DrivesExecution reports whether the runtime acts on edges of this type:
+// dependency edges gate readiness and cascade failure, execution edges say
+// which call or message a task answers. Every other type only records how
+// things relate, and is safe to add for provenance.
+func (t GraphEdgeType) DrivesExecution() bool {
+	return t == GraphEdgeTypeDependency || t == GraphEdgeTypeExecution
+}
 
 func (v GraphEdgeType) Value() (driver.Value, error) {
 	return string(v), nil
@@ -11337,6 +12909,7 @@ const (
 	GraphEdgeTypeSupersedes  GraphEdgeType = "supersedes"
 	GraphEdgeTypeInput       GraphEdgeType = "input"
 	GraphEdgeTypeOutput      GraphEdgeType = "output"
+	GraphEdgeTypeRunsOn      GraphEdgeType = "runs_on"
 )
 
 // --------------------
@@ -11348,6 +12921,23 @@ const (
 // allow starts the turn, a deny ends the run.
 const InterruptResourceTurn InterruptResourceType = "turn"
 
+// InterruptHold is what a pending interrupt does to the run it was raised
+// in, chosen by whoever raises it (domain.InterruptSubject.Hold).
+type InterruptHold string
+
+const (
+	// InterruptHoldRun, the default: the run waits for the answer. No turn
+	// of the run starts while it is pending, whatever is sent to the chat
+	// meanwhile is queued behind the run, and the interrupt ends with the
+	// run.
+	InterruptHoldRun InterruptHold = "run"
+	// InterruptHoldNone: the run keeps working beside it, and it stays
+	// open when the run ends, for whoever answers it and whichever run
+	// asks next. For a question that is not the run's person's to answer
+	// (a secret send its owner is asked about), or that nobody watches.
+	InterruptHoldNone InterruptHold = "none"
+)
+
 // InterruptReasonWait is a tool call the agent made to wait: the run is
 // paused until the interrupt's deadline, when the expiry sweep settles it
 // (allow), or until a person ends the wait sooner. Its resource is the
@@ -11358,10 +12948,67 @@ const InterruptReasonWait InterruptReason = "wait"
 // owner's logins, on the tool call running there (a remote_exec) when the
 // box first reaches the login's host (INF-1173). Its resource is that call
 // (InterruptResourceToolInvocation), which keeps running: the engine holds
-// the request until the answer, and asks for it again
-// (POST /engines/{id}/egress/resolve). Allow gives the login, deny or no
-// answer in time refuses it for the sandbox. Meta is EgressLoginAskMeta.
+// the request for a while, and asks for the answer again
+// (POST /engines/{id}/egress/resolve); past that the request is refused
+// and the call ends. The question holds its run (InterruptHoldRun): the
+// next turn waits for the answer and starts with it. Allow gives the
+// login, deny refuses it for the sandbox. Meta is EgressLoginAskMeta.
 const InterruptReasonEgressLogin InterruptReason = "egress_login"
+
+// InterruptReasonRunScope asks the person who started an agent run to let
+// it use one of their inference.sh scopes its token does not hold
+// (AgentRunService.GrantScope): the run's tool called this API as the run
+// (the inference provider) and was refused for a scope its agent version
+// declares and its starter did not hand on. Its resource is that tool call
+// (InterruptResourceToolInvocation), which stays in progress while the
+// question holds its run: it is no approval of the call, and nothing that
+// answers one answers it. An allow, the starter's alone and taking a
+// step-up from their browser sign-in (StepUpRunScopeGrant), grants the
+// scope to that run until it ends and sends the call again; a deny, or
+// nobody answering, fails the call, and the run does not ask for that
+// scope again. Meta is RunScopeAskMeta.
+const InterruptReasonRunScope InterruptReason = "run_scope"
+
+// InterruptResourceSecretSend is a request to send a secret to a host its
+// owner has not approved (INF-1404). Its ResourceID is "<secret ref>|<host>",
+// one pending per pair; its reason is InterruptReasonEgressLogin and its
+// meta an EgressLoginAskMeta naming the Secret and the Approver. It may
+// have no run and no chat (run_id, chat_id ""), and holds no run
+// (InterruptHoldNone): it is its owner's question, open for every run
+// that sends the secret there.
+const InterruptResourceSecretSend InterruptResourceType = "secret_send"
+
+// InterruptResourceSandboxLogin asks a sandbox's owner whether its box
+// gets one of their logins, when no agent's call runs there to ask on (a
+// sandbox made with belt or an SDK): on first use of a login its
+// credentials list as ask, or when the box asks for one
+// (POST /sandboxes/{id}/grants/requests). Its ResourceID is
+// "<sandbox id>|<provider>" (SandboxLoginResourceID), one pending per
+// pair; its reason is InterruptReasonEgressLogin, its meta an
+// EgressLoginAskMeta naming the owner as Approver. It has no run and no
+// chat: the owner is notified and emailed. Allow gives the login to the
+// sandbox, deny declines it for the sandbox's life.
+const InterruptResourceSandboxLogin InterruptResourceType = "sandbox_login"
+
+// InterruptReasonSubagent is a run's reason, never an interrupt's: the run
+// waits on a question one of its sub-agents' runs asked, shown on its chat
+// through an interrupt surface (INF-1291). The run's interrupt meta is
+// SubagentWaitMeta.
+const InterruptReasonSubagent InterruptReason = "subagent"
+
+// InterruptOrigin is the sub-agent an interrupt came from, on an interrupt
+// a sub-agent's run raised: what an ancestor chat's card names.
+type InterruptOrigin struct {
+	// AgentID and AgentRef ("namespace/name") are the sub-agent's.
+	AgentID  string `json:"agent_id,omitempty"`
+	AgentRef string `json:"agent_ref,omitempty"`
+	// ToolInvocationID is the call in the parent chat that delegated to
+	// the sub-agent's chat (the interrupt's ChatID).
+	ToolInvocationID string `json:"tool_invocation_id,omitempty"`
+	// Depth is the sub-agent chat's depth (Chat.Depth), 1 under a chat a
+	// person started.
+	Depth int `json:"depth"`
+}
 
 // --------------------
 // source: llm_types.go
@@ -11868,7 +13515,7 @@ type StepUpAction string
 // Valid reports whether a is a step-up action.
 func (a StepUpAction) Valid() bool {
 	switch a {
-	case StepUpExport, StepUpDelete, StepUpFactorEnroll, StepUpFactorChange, StepUpDeviceApprove, StepUpAdminElevationApprove, StepUpOAuthApprove, StepUpAPIKeyCreate, StepUpSecretReveal, StepUpAdminSession, StepUpAdminSensitive, StepUpTeamMemberChange, StepUpTeamSSOChange:
+	case StepUpExport, StepUpDelete, StepUpFactorEnroll, StepUpFactorChange, StepUpDeviceApprove, StepUpAdminElevationApprove, StepUpOAuthApprove, StepUpAPIKeyCreate, StepUpSecretReveal, StepUpAdminSession, StepUpAdminSensitive, StepUpTeamMemberChange, StepUpTeamSSOChange, StepUpRunScopeGrant, StepUpScopeGrantApprove, StepUpAPIKeyScopeGrant:
 		return true
 	}
 	return false
@@ -11888,6 +13535,12 @@ func (a StepUpAction) Warning() string {
 		return "this code connects an app to your account. only enter it if you are connecting the app yourself."
 	case StepUpTeamMemberChange:
 		return "this code lets someone add a person to your team or change their role. only enter it if you are doing that yourself."
+	case StepUpRunScopeGrant:
+		return "this code lets an agent that is running use more of your account. only enter it if you pressed allow on its request yourself."
+	case StepUpScopeGrantApprove:
+		return "this code gives a CLI login more access to your account. only enter it if you asked for it on your own device."
+	case StepUpAPIKeyScopeGrant:
+		return "this code gives an API key more access. only enter it if you are adding access to the key yourself."
 	}
 	return ""
 }
@@ -11914,13 +13567,19 @@ func (a StepUpAction) Label() string {
 	case StepUpSecretReveal:
 		return "reveal a secret"
 	case StepUpAdminSession:
-		return "make admin changes for the next ten minutes"
+		return "make admin changes for the next fifteen minutes"
 	case StepUpAdminSensitive:
 		return "perform a sensitive admin action"
 	case StepUpTeamMemberChange:
 		return "add someone to a team or change their role"
 	case StepUpTeamSSOChange:
 		return "change a team's single sign-on"
+	case StepUpRunScopeGrant:
+		return "let a running agent use more of your access"
+	case StepUpScopeGrantApprove:
+		return "give a CLI login more access"
+	case StepUpAPIKeyScopeGrant:
+		return "give an API key more access"
 	}
 	return ""
 }
@@ -11949,18 +13608,33 @@ const (
 	// StepUpSecretReveal: read a stored secret's value or a webhook signing
 	// secret, or generate a new signing secret (target: the request).
 	StepUpSecretReveal StepUpAction = "secret_reveal"
-	// StepUpAdminSession: open the staff browser session's ten-minute admin
-	// action window, inside which admin writes pass.
+	// StepUpAdminSession: open the staff browser session's admin action
+	// window (admin.session.action_window, fifteen minutes), inside which
+	// admin writes pass. Any authenticator proof of the session opens it
+	// too, so it is asked only once the window has closed.
 	StepUpAdminSession StepUpAction = "admin_session"
-	// StepUpAdminSensitive: one sensitive admin action, every time, window
-	// or not (impersonation, revealing a setting's secret, a device
-	// identity, exporting voucher codes). Target: the request.
+	// StepUpAdminSensitive: a sensitive admin action (impersonation, a ban,
+	// revealing a setting's secret, a device identity, exporting voucher
+	// codes, a role change). Viewing as a team and a ban or unban are
+	// answered without asking by the admin action window while the session
+	// holds platform power from the same client (auth.staffWindowCovers);
+	// the rest ask every time. Target: the request.
 	StepUpAdminSensitive StepUpAction = "admin_sensitive"
 	// StepUpTeamMemberChange: add someone to a team, invite them, or change
 	// a member's role (target: team|email or user|role).
 	StepUpTeamMemberChange StepUpAction = "team_member_change"
 	// StepUpTeamSSOChange: change who can enter a team through SSO.
 	StepUpTeamSSOChange StepUpAction = "team_sso_change"
+	// StepUpRunScopeGrant: let an agent run the person started use one of
+	// their scopes it was not started with, until it ends (target:
+	// run|scope).
+	StepUpRunScopeGrant StepUpAction = "run_scope_grant"
+	// StepUpScopeGrantApprove: approve a scope grant of one of the
+	// person's CLI logins, adding scopes to it (target: code|scopes).
+	StepUpScopeGrantApprove StepUpAction = "scope_grant_approve"
+	// StepUpAPIKeyScopeGrant: add scopes to an API key (target:
+	// key|scopes).
+	StepUpAPIKeyScopeGrant StepUpAction = "apikey_scope_grant"
 )
 
 // TeamMemberAddOutcome is what adding an existing account to a team by email
@@ -12208,7 +13882,6 @@ type CredentialProvider string
 // Credential.Provider is a plain string; cast with string(...) when assigning.
 const (
 	CredentialProviderGoogle     CredentialProvider = "google"
-	CredentialProviderGoogleSA   CredentialProvider = "google-sa"
 	CredentialProviderSlack      CredentialProvider = "slack"
 	CredentialProviderNotion     CredentialProvider = "notion"
 	CredentialProviderGitHub     CredentialProvider = "github"
@@ -12219,6 +13892,10 @@ const (
 	CredentialProviderDiscord    CredentialProvider = "discord"
 	CredentialProviderGCP        CredentialProvider = "gcp"
 	CredentialProviderReddit     CredentialProvider = "reddit"
+	// CredentialProviderInference is this API itself: nobody connects it
+	// and nothing is stored for it. An agent's call tool that names it
+	// calls the API as the run it is called in (authmethod.RunLogin).
+	CredentialProviderInference CredentialProvider = "inference"
 )
 
 // CredentialType describes the credential category.
@@ -12387,6 +14064,7 @@ const (
 	NotificationTypeAutoRecharge              NotificationType = "auto_recharge"
 	NotificationTypePaymentSuccess            NotificationType = "payment_success"
 	NotificationTypePaymentFailed             NotificationType = "payment_failed"
+	NotificationTypePaymentIncomplete         NotificationType = "payment_incomplete"
 	NotificationTypeUsageSummary              NotificationType = "usage_summary"
 	NotificationTypeSpendingLimit             NotificationType = "spending_limit"
 	NotificationTypeInvoice                   NotificationType = "invoice"
@@ -12396,6 +14074,7 @@ const (
 	NotificationTypeSubscriptionCanceled      NotificationType = "subscription_canceled"
 	NotificationTypeSubscriptionPaymentFailed NotificationType = "subscription_payment_failed"
 	NotificationTypeSubscriptionTrialEnding   NotificationType = "subscription_trial_ending"
+	NotificationTypePaymentDue                NotificationType = "payment_due"
 	// Account notifications
 	NotificationTypeWelcome       NotificationType = "welcome"
 	NotificationTypeWelcomeAgents NotificationType = "welcome_agents"
@@ -12419,6 +14098,11 @@ const (
 	NotificationTypeTeamInvite NotificationType = "team_invite"
 	// An admin decided the team's entitlement request
 	NotificationTypeEntitlementRequest NotificationType = "entitlement_request"
+	// A request waits for the recipient's approval (an interrupt with no chat)
+	NotificationTypeApprovalRequest NotificationType = "approval_request"
+	// Form notifications, to a form's owner when the form asks for them
+	NotificationTypeFormSubmission NotificationType = "form_submission"
+	NotificationTypeFormDigest     NotificationType = "form_digest"
 )
 
 // NotificationStatus represents the status of a notification
@@ -12810,6 +14494,15 @@ func (v Infra) Value() (driver.Value, error) {
 	return string(v), nil
 }
 
+// OrDefault is i, or the default (cloud) when i is empty: what a task's
+// create runs on when the caller names no infra.
+func (i Infra) OrDefault() Infra {
+	if i == "" {
+		return InfraCloud
+	}
+	return i
+}
+
 // Valid reports whether i is a value a caller may set: one of the three,
 // or empty for the default (cloud).
 func (i Infra) Valid() bool {
@@ -12923,13 +14616,16 @@ const (
 	TeamCapabilityManageVault   TeamCapability = "manage_vault"
 	TeamCapabilityViewBilling   TeamCapability = "view_billing"
 	TeamCapabilityManageBilling TeamCapability = "manage_billing"
-	TeamCapabilityViewPolicy    TeamCapability = "view_policy"
-	TeamCapabilityManagePolicy  TeamCapability = "manage_policy"
-	TeamCapabilityManageOrg     TeamCapability = "manage_org"
-	TeamCapabilityManageSSO     TeamCapability = "manage_sso"
-	TeamCapabilityArchive       TeamCapability = "archive"
-	TeamCapabilityCreateTeam    TeamCapability = "create_team"
-	TeamCapabilityCreateOrg     TeamCapability = "create_org"
+	// RentEngines: renting a cloud engine, and extending a rental, which
+	// debit the team's balance for up to the rental's whole span.
+	TeamCapabilityRentEngines  TeamCapability = "rent_engines"
+	TeamCapabilityViewPolicy   TeamCapability = "view_policy"
+	TeamCapabilityManagePolicy TeamCapability = "manage_policy"
+	TeamCapabilityManageOrg    TeamCapability = "manage_org"
+	TeamCapabilityManageSSO    TeamCapability = "manage_sso"
+	TeamCapabilityArchive      TeamCapability = "archive"
+	TeamCapabilityCreateTeam   TeamCapability = "create_team"
+	TeamCapabilityCreateOrg    TeamCapability = "create_org"
 	// Connecting a credential the whole org, or the whole platform, resolves.
 	// The workspace level is manage_vault.
 	TeamCapabilityConnectOrgCredential      TeamCapability = "connect_org_credential"
@@ -14149,4 +15845,17 @@ func flowUnmarshalRecursive(data []byte, out *any) error {
 	}
 	*out = flowProcessRaw(raw)
 	return nil
+}
+
+// isHostAny holds for hosts naming BoundHostAny at all: an engine without
+// the capability is sent none of them, mixed with other hosts or not. The
+// literal, as the generated copies of this func have no untyped const.
+func isHostAny(hosts []string) bool {
+	return slices.Contains(hosts, "*")
+}
+
+// isHostSuffix reports whether a bound host entry is a suffix entry
+// (models.IsHostSuffix, which this package cannot import).
+func isHostSuffix(entry string) bool {
+	return strings.HasPrefix(strings.TrimSpace(entry), ".")
 }

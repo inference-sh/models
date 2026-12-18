@@ -14,7 +14,7 @@ export type CreateCommentRequest = CommentCreateRequest;
 
 /**
  * ACLConditionsDTO limits an ACL entry (models.ACLConditions). Every
- * condition must hold; an empty list limits nothing.
+ * condition must hold.
  */
 export interface ACLConditionsDTO {
   /**
@@ -22,7 +22,9 @@ export interface ACLConditionsDTO {
    */
   reviewed: boolean;
   /**
-   * Apps, when non-empty, are the only apps admitted.
+   * Apps are the other publishers' apps also admitted. The platform's
+   * own apps are always admitted; another publisher's app only by being
+   * listed.
    */
   apps: ACLAppDTO[];
 }
@@ -65,6 +67,12 @@ export interface AffinityKey {
   version_id: string;
   setup?: string;
   session_id?: string;
+  /**
+   * Owner is for whom the process works: an opaque keyed digest of the
+   * run's team, user, credentials and caller secrets (the API's
+   * scheduler affinityOwner). Another owner never reuses the process.
+   */
+  owner?: string;
 }
 /**
  * InternalToolsConfig controls which built-in tools are enabled for an agent
@@ -87,13 +95,25 @@ export interface InternalToolsConfig {
   knowledge?: boolean;
   wait?: boolean;
   /**
-   * SandboxCredentials are the logins a sandbox sandbox_create makes gets
-   * (Remote on), declared as an app's credentials are (provider slug,
-   * scopes): the runner's own, as a task of theirs resolves it; a runner
-   * with none is asked to connect it and the call waits. None declared,
-   * none given. The model's arguments never add any. Each entry's mode
-   * says when the box gets it: auto (the default) at once, ask on first
-   * use once a person approves it (SandboxCredential).
+   * Jobs lets the agent start a sub-agent, an app run or a remote_exec
+   * command as a background job (the background argument of its agent
+   * tools, app tools and remote_exec) and gives it job_list, job_output,
+   * job_message and job_stop. Only in a chat a person started in the
+   * app, for its top-level agent. On unless set to false.
+   */
+  jobs?: boolean;
+  /**
+   * Credentials offers credentials_search and credentials_ask: the agent
+   * reads which logins the person running it has, finds a provider, and
+   * asks them to connect one in the chat. Opt-in.
+   */
+  credentials?: boolean;
+  /**
+   * SandboxCredentials is the old place of the agent's credentials
+   * (AgentConfigInput.Credentials), still read: a write folds it into
+   * credentials (a credentials entry wins on a slug both name) and
+   * stores it empty; a read of a version stored with it does the same.
+   * Deprecated: use the agent's credentials.
    */
   sandbox_credentials?: SandboxCredential[];
 }
@@ -410,6 +430,11 @@ export interface AgentVersionDTO extends BaseModelDTO, PermissionModelDTO {
   skills: SkillConfig[];
   context?: ContextField[];
   internal_tools?: InternalToolsConfig;
+  /**
+   * Credentials are the logins the agent needs (AgentConfigInput.Credentials),
+   * with any entry of the old internal_tools.sandbox_credentials folded in.
+   */
+  credentials?: CredentialRequirements;
   permissions?: AgentPermissions;
   hooks?: LifecycleHookConfig[];
   output_schema?: any;
@@ -419,11 +444,18 @@ export interface AgentVersionDTO extends BaseModelDTO, PermissionModelDTO {
    */
   content_guard?: ContentGuardConfig;
   /**
-   * APIScopes is the inference.sh access the sandboxes its
-   * sandbox_create makes get, cut to what the run can hand on. Absent:
-   * none.
+   * APIScopes is the agent's inference.sh access: what the sandboxes
+   * its sandbox_create makes get, and what a tool whose auth is the
+   * inference provider calls this API with, cut to what the run can
+   * hand on. Absent: none.
    */
   api_scopes?: Scope[];
+  /**
+   * Vault is the id of the agent's vault: a run of it by a member of the
+   * agent's team takes its logins and secrets from this vault alone (a
+   * provider it lacks is missing). Absent: none, the runner's own.
+   */
+  vault?: string;
   /**
    * VisitorReads is the scope groups of the team's resources (knowledge,
    * files, artifacts, remotes) a visitor of an embed of this version can
@@ -475,16 +507,36 @@ export interface AgentConfigInput {
   skills?: SkillConfig[];
   context?: ContextField[];
   internal_tools?: InternalToolsConfig;
+  /**
+   * Credentials are the logins the agent needs, declared as an app's
+   * credentials are (a map keyed by provider slug, or a list), each with
+   * a mode: the sandboxes its sandbox_create makes (Remote on) get them,
+   * the runner's own, as a task of theirs resolves them; a runner with
+   * none is asked to connect and the call waits. None declared, none
+   * given; the model's arguments never add any. Mode auto (the default)
+   * gives the login at once, ask on first use once a person approves it.
+   * Another team's agent may declare ask entries only.
+   */
+  credentials?: CredentialRequirements;
   permissions?: AgentPermissions;
   hooks?: LifecycleHookConfig[];
   output_schema?: any;
   content_guard?: ContentGuardConfig;
   /**
-   * APIScopes is the inference.sh access the sandboxes it makes get:
-   * reads, apps:execute, files:write and apps:write, none the writer
-   * does not hold.
+   * APIScopes is the agent's inference.sh access, for the sandboxes it
+   * makes and for a tool whose auth is the inference provider
+   * (auth: {type: credential, provider: inference}): reads,
+   * apps:execute, files:write and apps:write, and for a tool
+   * store:pricing and store:submit; none the writer does not hold.
    */
   api_scopes?: Scope[];
+  /**
+   * Vault names the agent's vault, by id or by name (stored as the id):
+   * a run of it by a member of the agent's team takes its logins and
+   * secrets from this vault alone, never the runner's own. A vault
+   * of the agent's team the writer can read. Empty: none.
+   */
+  vault?: string;
 }
 /**
  * CoreAppConfigInput is the API input shape for core app configuration.
@@ -495,6 +547,172 @@ export interface CoreAppConfigInput {
   ref?: string;
   setup?: any;
   input?: any;
+}
+/**
+ * AgentJobDTO is a background job of a chat as the app shows it: work the
+ * chat's agent started and no longer waits on (GET /chats/{id}/agent-jobs,
+ * POST /agent-jobs/{id}/stop). It carries no result: that reaches the chat
+ * as a message when the job ends.
+ */
+export interface AgentJobDTO {
+  id: string;
+  /**
+   * ShortID is the id the agent knows the job by: what its tool calls
+   * return and take as agent_job_id.
+   */
+  short_id: string;
+  /**
+   * ChatID is the chat that started the job and receives its result.
+   */
+  chat_id: string;
+  kind: AgentJobKind;
+  status: AgentJobStatus;
+  /**
+   * Description is what the job is doing, on one line.
+   */
+  description: string;
+  /**
+   * ResourceID is what the job wraps, by ResourceType: an agent job's
+   * sub-chat ("chat"), an app job's task ("task"), an exec job's exec
+   * run ("exec_run").
+   */
+  resource_id: string;
+  resource_type: string;
+  /**
+   * ToolInvocationID is the tool call that started the job.
+   */
+  tool_invocation_id: string;
+  started_at: string /* RFC3339 */;
+  ended_at?: string /* RFC3339 */;
+}
+/**
+ * AgentJobsResponse is GET /chats/{id}/agent-jobs: the chat's background
+ * jobs, the running ones first and the newest first within each, the first
+ * fifty.
+ */
+export interface AgentJobsResponse {
+  jobs: AgentJobDTO[];
+}
+/**
+ * AgentRequirementSourceKind is what in an agent needs a login.
+ */
+export type AgentRequirementSourceKind = "agent" | "app" | "mcp" | "http";
+/**
+ * AgentRequirementFromAgent: the agent's own credentials (its
+ * sandboxes get them).
+ */
+export const AgentRequirementFromAgent: AgentRequirementSourceKind = "agent";
+/**
+ * AgentRequirementFromApp: an app tool's (or the core app's) version
+ * credentials: the pinned function's own list, else the app's.
+ */
+export const AgentRequirementFromApp: AgentRequirementSourceKind = "app";
+/**
+ * AgentRequirementFromMCP: an MCP tool's server: the entry a call sends
+ * (the server's first).
+ */
+export const AgentRequirementFromMCP: AgentRequirementSourceKind = "mcp";
+/**
+ * AgentRequirementFromHTTP: an HTTP or call tool whose auth is a
+ * credential.
+ */
+export const AgentRequirementFromHTTP: AgentRequirementSourceKind = "http";
+/**
+ * AgentRequirementSource is one thing in the agent that asks for the
+ * requirement.
+ */
+export interface AgentRequirementSource {
+  kind: AgentRequirementSourceKind;
+  /**
+   * Name is the agent's, app's or MCP server's name (namespace/name for
+   * an agent or app), or the HTTP tool's URL host.
+   */
+  name: string;
+  /**
+   * ID is the agent's, app's or MCP server's id, when it has one.
+   */
+  id?: string;
+  /**
+   * Tool is the agent tool that asks for it; empty for the agent's own
+   * credentials. The core app's is "core_app".
+   */
+  tool?: string;
+  /**
+   * Agent is the agent the source belongs to when it is not the agent
+   * asked about: a sub-agent tool's (namespace/name).
+   */
+  agent?: string;
+  /**
+   * NotGiven: the agent's own mode auto entry, from an agent of another
+   * team. Its sandboxes are given only ask entries, so the runner's
+   * login is not given for this source.
+   */
+  not_given?: boolean;
+}
+/**
+ * AgentRequirementStatus is whether the caller holds the requirement.
+ */
+export type AgentRequirementStatus =
+  | "connected"
+  | "missing"
+  | "missing_scopes"
+  | "unknown"
+  | "not_given";
+/**
+ * AgentRequirementConnected: a login the caller's runs resolve (theirs,
+ * the team's, the org's or the platform's) covers it.
+ */
+export const AgentRequirementConnected: AgentRequirementStatus = "connected";
+/**
+ * AgentRequirementMissing: no usable login (none, disconnected,
+ * expired, or a key to add). Errors say what to do.
+ */
+export const AgentRequirementMissing: AgentRequirementStatus = "missing";
+/**
+ * AgentRequirementMissingScopes: a login is connected without some of
+ * the scopes. Errors name them.
+ */
+export const AgentRequirementMissingScopes: AgentRequirementStatus = "missing_scopes";
+/**
+ * AgentRequirementUnknown: a capability the platform does not define.
+ */
+export const AgentRequirementUnknown: AgentRequirementStatus = "unknown";
+/**
+ * AgentRequirementNotGiven: every source is NotGiven; no login is
+ * given for it, so it is not checked.
+ */
+export const AgentRequirementNotGiven: AgentRequirementStatus = "not_given";
+/**
+ * AgentRequirement is one credential slug the agent needs, merged from
+ * every source that asks for it: capabilities, scopes and secrets are the
+ * union; optional only when every source says optional; mode ask when an
+ * entry of the agent's own says ask (auto when its entries say auto, empty
+ * when the agent itself names none).
+ */
+export interface AgentRequirement {
+  requirement: CredentialRequirement;
+  from: AgentRequirementSource[];
+  status: AgentRequirementStatus;
+  /**
+   * Errors are what POST /credentials/check answers for the requirement:
+   * each missing login or scope with the action that sets it up
+   * (connect, add_scopes, add_secret; provider, provider name, scopes).
+   * Empty when connected or not_given.
+   */
+  errors?: RequirementError[];
+}
+/**
+ * AgentRequirementsResponse is GET /agents/{id}/requirements.
+ */
+export interface AgentRequirementsResponse {
+  agent_id: string;
+  version_id: string;
+  /**
+   * Satisfied: every requirement that is not optional is connected or
+   * not_given.
+   */
+  satisfied: boolean;
+  requirements: AgentRequirement[];
 }
 export interface AgentRunDTO extends BaseModelDTO, PermissionModelDTO {
   agent_id: string;
@@ -909,6 +1127,38 @@ export interface RetentionSummary {
   median_min_to_2nd_churned: number /* float64 */;
 }
 /**
+ * RetentionTrend answers "is retention improving"
+ * (GET /admin/analytics/dashboard/retention/trend). Users are grouped by the
+ * week of their first completed task, and each cohort is scored on how many
+ * came back. Recent and prior pool the latest 4 and the 4 before them of the
+ * cohorts old enough to have a final week-1 number.
+ */
+export interface RetentionTrend {
+  weeks: RetentionCohortWeek[]; // oldest first, one per week, gaps zero-filled
+  comparable: boolean; // false until 8 final weeks with users in both halves
+  recent_pct: number /* float64 */; // week-1 return rate, latest 4 final cohorts pooled
+  prior_pct: number /* float64 */; // same for the 4 cohorts before those
+  delta_pts: number /* float64 */; // recent_pct - prior_pct, percentage points
+  recent_users: number /* int64 */; // cohort users behind recent_pct
+  prior_users: number /* int64 */; // cohort users behind prior_pct
+}
+/**
+ * RetentionCohortWeek is the users whose first completed task fell in one week.
+ * A return in week 1 is a completed task 7-13 days after the first; in week 4,
+ * 28-34 days after. A number is final once every user in the cohort has had the
+ * whole window; until then the counts are partial and the pct is 0.
+ */
+export interface RetentionCohortWeek {
+  start: string /* RFC3339 */; // Monday 00:00 UTC
+  users: number /* int64 */;
+  returned_w1: number /* int64 */;
+  returned_w4: number /* int64 */;
+  w1_final: boolean;
+  w4_final: boolean;
+  w1_pct: number /* float64 */;
+  w4_pct: number /* float64 */;
+}
+/**
  * PurchaseBucket groups users by number of stripe purchases (1, 2, 3, 4, 5+).
  */
 export interface PurchaseBucket {
@@ -1234,11 +1484,58 @@ export interface DeviceAuthPollResponse {
    */
   admin_until?: string /* RFC3339 */;
   /**
+   * GrantedScopes is set when a scope grant (POST /device/auth/grant) was
+   * approved: the scopes the CLI login that asked now holds besides what
+   * it held. No credential comes with it.
+   */
+  granted_scopes?: Scope[];
+  /**
    * Interval is the polling interval in seconds the device is now held
    * to, set with status slow_down (RFC 8628 3.5: each one raises it by
    * five seconds).
    */
   interval?: number /* int */;
+}
+export interface DeviceAuthApproveRequest {
+  code: string;
+  team_id: string;
+  scopes?: Scope[];
+  expires_in?: number /* int */; // session/key TTL in seconds (default: 30 days)
+  /**
+   * TypedCode is the user code as the person typed it from the device's
+   * screen. Required unless the code's proximity is same_network
+   * (DeviceAuthCodeInfo.Proximity): the code in the link they opened
+   * does not show they hold the device.
+   */
+  typed_code?: string;
+}
+export interface DeviceAuthApproveResponse {
+  success: boolean;
+  message?: string;
+  claim_code?: string;
+  /**
+   * AdminUntil is when the admin elevation just granted ends (elevation
+   * requests only).
+   */
+  admin_until?: string /* RFC3339 */;
+  /**
+   * GrantedScopes is what a scope grant just added to the CLI login
+   * (scope_grant codes only).
+   */
+  granted_scopes?: Scope[];
+}
+/**
+ * DeviceAuthDenyRequest is the body of POST /device/auth/deny: the person
+ * refuses a scope grant code (kind scope_grant) of their own CLI login.
+ */
+export interface DeviceAuthDenyRequest {
+  code: string;
+}
+/**
+ * DeviceAuthDenyResponse is POST /device/auth/deny.
+ */
+export interface DeviceAuthDenyResponse {
+  denied: boolean;
 }
 export interface DeviceAuthClaimRequest {
   code: string;
@@ -1267,6 +1564,144 @@ export interface SessionTokenResponse {
   expires_at: string /* RFC3339 */;
   scopes?: Scope[];
 }
+export interface DeviceAuthCodeInfo {
+  user_code: string;
+  expires_at: string /* RFC3339 */;
+  valid: boolean;
+  status: DeviceAuthStatus;
+  /**
+   * Kind is what approving the code does: sign a device in ("login"),
+   * grant admin access to a CLI login that is already signed in
+   * ("admin_elevation"), or add scopes to one ("scope_grant"). Only shown
+   * to the account the code is for.
+   */
+  kind?: DeviceAuthKind;
+  /**
+   * AdminTTLSeconds is how long the elevation lasts from approval
+   * (admin_elevation only).
+   */
+  admin_ttl_seconds?: number /* int */;
+  /**
+   * Device is the device that started the code, as the server recorded
+   * it at the start; for admin_elevation, the CLI login the elevation
+   * would apply to (shown only to the account that asked). Pending codes
+   * only.
+   */
+  device?: DeviceAuthDeviceInfo;
+  /**
+   * Proximity compares where the code was started with the request
+   * reading it (pending codes only). Unless it is same_network,
+   * approving takes the code typed from the device's screen
+   * (DeviceAuthApproveRequest.TypedCode).
+   */
+  proximity?: DeviceAuthProximity;
+  /**
+   * Scopes are the resource scopes the device asked for when it started
+   * (the scope parameter of /oauth/device_authorization). An approval
+   * grants at most these; empty when it named none. For a scope_grant,
+   * the scopes asked for (RequestedScopes).
+   */
+  scopes?: Scope[];
+  /**
+   * CurrentScopes is what the CLI login a scope_grant would widen holds
+   * now (its approved list), and RequestedScopes what the grant adds
+   * (scope_grant only, shown only to the account the login is). An
+   * approval may grant a subset of RequestedScopes
+   * (DeviceAuthApproveRequest.Scopes), never more.
+   */
+  current_scopes?: Scope[];
+  requested_scopes?: Scope[];
+  /**
+   * Login is the CLI login a scope_grant would widen (scope_grant only,
+   * shown only to the account the login is).
+   */
+  login?: DeviceAuthLoginInfo;
+}
+/**
+ * DeviceAuthLoginInfo describes an existing CLI login on the approval
+ * page of a scope grant.
+ */
+export interface DeviceAuthLoginInfo {
+  /**
+   * ID is the login's session id (as GET /auth/sessions lists it).
+   */
+  id: string;
+  /**
+   * Name is a label for the login: its client and system ("belt on
+   * linux"). Logins carry no name of their own.
+   */
+  name: string;
+  /**
+   * Device is the system the login signed in from (its OS, else its
+   * client).
+   */
+  device?: string;
+  created_at: string /* RFC3339 */;
+  /**
+   * LastUsedAt is when the login last made a request. Sessions do not
+   * record it yet, so it is always empty for now.
+   */
+  last_used_at?: string /* RFC3339 */;
+  /**
+   * Place is where the login signed in from ("Berlin, Germany").
+   */
+  place?: string;
+}
+/**
+ * DeviceAuthProximity is where a device code was started relative to the
+ * request approving it, from the two addresses and their geo lookup.
+ */
+export type DeviceAuthProximity = "same_network" | "same_country" | "different" | "unknown";
+/**
+ * DeviceAuthProximitySameNetwork: the same address block (IPv4 /24,
+ * IPv6 /64).
+ */
+export const DeviceAuthProximitySameNetwork: DeviceAuthProximity = "same_network";
+/**
+ * DeviceAuthProximitySameCountry: another network in the same country.
+ */
+export const DeviceAuthProximitySameCountry: DeviceAuthProximity = "same_country";
+/**
+ * DeviceAuthProximityDifferent: another country.
+ */
+export const DeviceAuthProximityDifferent: DeviceAuthProximity = "different";
+/**
+ * DeviceAuthProximityUnknown: another network whose country either
+ * side's lookup could not tell.
+ */
+export const DeviceAuthProximityUnknown: DeviceAuthProximity = "unknown";
+/**
+ * DeviceAuthKind is what approving a device code does.
+ */
+export type DeviceAuthKind = "login" | "admin_elevation" | "scope_grant";
+export const DeviceAuthKindLogin: DeviceAuthKind = "login";
+export const DeviceAuthKindAdminElevation: DeviceAuthKind = "admin_elevation";
+/**
+ * DeviceAuthKindScopeGrant: approving adds scopes to a CLI login that
+ * is already signed in (POST /device/auth/grant).
+ */
+export const DeviceAuthKindScopeGrant: DeviceAuthKind = "scope_grant";
+/**
+ * DeviceAuthDeviceInfo describes the device that started a device code:
+ * recorded at the start for a login, the CLI login for an elevation.
+ */
+export interface DeviceAuthDeviceInfo {
+  /**
+   * Client and ClientVersion are the starting device's product, from its
+   * user agent's RFC 7231 product token ("belt", "1.22.1").
+   */
+  client?: string;
+  client_version?: string;
+  os?: string;
+  /**
+   * Browser is the CLI login's client (admin_elevation only).
+   */
+  browser?: string;
+  ip?: string;
+  city?: string;
+  country?: string;
+  created_at: string /* RFC3339 */;
+}
 /**
  * AdminElevateRequest is the body of POST /device/auth/elevate: a platform
  * admin's CLI login asking to carry admin power for TTLSeconds (default one
@@ -1289,6 +1724,36 @@ export interface AdminElevateResponse {
   ttl_seconds: number /* int */;
 }
 /**
+ * ScopeGrantRequest is the body of POST /device/auth/grant: the caller's
+ * CLI login asks its owner to add Scopes to it.
+ */
+export interface ScopeGrantRequest {
+  scopes: Scope[];
+}
+/**
+ * ScopeGrantResponse is a pending scope grant: the owner approves UserCode
+ * at ApproveURL in their browser and the CLI polls PollURL, whose answer
+ * says approved (with granted_scopes) and carries no credential.
+ * RequestedScopes is what was asked for less what the login already holds.
+ */
+export interface ScopeGrantResponse {
+  user_code: string;
+  device_code: string;
+  poll_url: string;
+  approve_url: string;
+  expires_in: number /* int */;
+  interval: number /* int */;
+  requested_scopes: Scope[];
+}
+/**
+ * ApiKeyScopeGrantRequest is the body of POST /apikeys/{id}/scopes: the
+ * scopes to add to the key. Scopes it already holds are left as they are;
+ * nothing is ever taken away.
+ */
+export interface ApiKeyScopeGrantRequest {
+  add: Scope[];
+}
+/**
  * AdminElevationStatus is GET /device/auth/elevate: whether the calling
  * session carries an admin elevation, and until when.
  */
@@ -1304,6 +1769,12 @@ export interface AdminElevationStatus {
   admin_power: boolean;
   admin_power_until?: string /* RFC3339 */;
   admin_power_withheld?: string;
+  /**
+   * AdminActionUntil is when the admin action window ends, while the
+   * power is held and the window is open: until then admin writes and
+   * sensitive admin actions ask nothing more.
+   */
+  admin_action_until?: string /* RFC3339 */;
 }
 /**
  * AdminElevationDropResponse is DELETE /device/auth/elevate. Dropped is
@@ -1409,6 +1880,13 @@ export interface SecretCreateRequest {
    * replaces that key's value. Empty: the owner's default key.
    */
   label?: string;
+  /**
+   * Hosts are the sites the key may go to, written by its owner: each is
+   * a SecretSend allow rule for the key (SecretHostsSetRequest's rules).
+   * For a plain secret or a key of a provider whose row names no hosts;
+   * a key its provider binds to hosts is refused them.
+   */
+  hosts?: string[];
 }
 /**
  * SecretProviderRequest attaches an existing secret to a provider's
@@ -1429,6 +1907,11 @@ export interface SecretProviderRequest {
 export interface SecretUpdateRequest {
   value: string;
   description?: string;
+  /**
+   * Hosts, when given, replaces the sites the key may go to, as PUT
+   * /secrets/{key}/hosts does; absent leaves them.
+   */
+  hosts?: string[];
 }
 export interface CredentialConnectRequest {
   provider: string;
@@ -1436,6 +1919,15 @@ export interface CredentialConnectRequest {
   scopes?: string[];
   api_key?: string;
   metadata?: { [key: string]: any};
+  /**
+   * Fields are the method's login fields (CredentialMethodDTO.Fields
+   * marked login), by key: the settings the provider verifies and keeps
+   * on the login's row (a GCP project's id, number and service account).
+   * Given again while the login is connected, they replace its settings
+   * after the same verification: a setting is changed by editing the
+   * login. Never saved as secrets.
+   */
+  fields?: { [key: string]: string};
   /**
    * ConnectionScope is who the resulting credential belongs to:
    * "user" (just me) or "team" (shared with the team — requires team
@@ -1449,12 +1941,37 @@ export interface CredentialConnectRequest {
    * rather than reuse the one it remembers.
    */
   another_account?: boolean;
+  /**
+   * AppCredentialID is the OAuth app the login goes through: one of the
+   * provider's apps the caller can connect through
+   * (CredentialConfigDTO.Apps). Empty: the default one; refused when the
+   * caller has several and none is the default.
+   */
+  app_credential_id?: string;
+  /**
+   * Hosts are where the login this connect creates sends its keys
+   * (CredentialHosts), checked by the auth provider's host rules.
+   * Omitted: its auth provider's. A reconnect keeps the login's hosts:
+   * PUT /credentials/{provider}/hosts changes them.
+   */
+  hosts?: CredentialHosts;
+  /**
+   * VaultID is a vault the login this connect makes joins, as that
+   * vault's login for the provider: a login of the provider the vault
+   * held leaves it (and stays in the workspace). The caller must be able
+   * to change the vault's members (POST /vaults/{id}/credentials),
+   * checked before the provider is reached and again as an OAuth connect
+   * completes. The login is still the workspace's and joins the default
+   * vault as any login does; it becomes the provider's default only when
+   * the workspace has none. Empty: no vault beyond the default.
+   */
+  vault_id?: string;
 }
 /**
  * CredentialCompleteOAuthRequest is what the provider's redirect delivered:
  * the code and state, the PKCE verifier the client kept, and every other
  * query param the callback carried (QuickBooks' realmId, Shopify's shop),
- * which a scheme reads as {{callback.*}}.
+ * which an auth method reads as {{callback.*}}.
  */
 export interface CredentialCompleteOAuthRequest {
   provider: string;
@@ -1474,6 +1991,11 @@ export interface CredentialConnectResponse {
    * app's callback completes only a flow its browser started.
    */
   connect_url?: string;
+  /**
+   * Scopes are the scopes AuthURL asks the person to consent to, for the
+   * client to show before sending them there.
+   */
+  scopes?: string[];
   state?: string;
   code_verifier?: string;
   instructions?: string;
@@ -1743,6 +2265,24 @@ export interface CELEvalResponse {
   partner_fee: CELEvalResult;
   total: CELEvalResult;
   description: CELStringResult;
+  /**
+   * Estimate is what the run-button estimate returns for these task_inputs
+   * once this pricing is published, so a draft's estimate is tested before
+   * it goes live. An estimate expression that fails sets its EstimateError.
+   */
+  estimate?: EstimateCostResponse;
+  /**
+   * CompileErrors lists every expression of the pricing that does not
+   * compile, the estimate included. Any entry means the pricing is broken.
+   */
+  compile_errors?: CELCompileError[];
+}
+/**
+ * CELCompileError is one pricing expression that does not compile.
+ */
+export interface CELCompileError {
+  field: string; // partner_expression, estimate, description, …
+  error: string;
 }
 /**
  * EstimateCostRequest is the request for POST /store/apps/{appId}/estimate.
@@ -1859,6 +2399,7 @@ export type Scope =
   | "engines:write"
   | "remotes:read"
   | "remotes:write"
+  | "remotes:execute"
   | "sandboxes:read"
   | "sandboxes:write"
   | "apikeys:read"
@@ -1877,6 +2418,7 @@ export type Scope =
   | "settings:read"
   | "settings:write"
   | "approvals:write"
+  | "approvals:read"
   | "admin:read"
   | "admin:write"
   | "store:pricing"
@@ -2120,6 +2662,13 @@ export const ScopeRemotesRead: Scope = "remotes:read";
  */
 export const ScopeRemotesWrite: Scope = "remotes:write";
 /**
+ * ScopeRemotesExecute starts commands, terminals and agent sessions on
+ * a remote (drives it). remotes:write registers, connects and manages
+ * remotes, and implies it except in a list of remotes scopes alone (a
+ * daemon's key).
+ */
+export const ScopeRemotesExecute: Scope = "remotes:execute";
+/**
  * Action-level scopes for Sandboxes (managed boxes that run a remote)
  */
 export const ScopeSandboxesRead: Scope = "sandboxes:read";
@@ -2214,6 +2763,11 @@ export const ScopeSettingsWrite: Scope = "settings:write";
  * Held only by the account holder's own sign-in.
  */
 export const ScopeApprovalsWrite: Scope = "approvals:write";
+/**
+ * ScopeApprovalsRead lists the approval requests the caller may answer
+ * and their history (GET /interrupts).
+ */
+export const ScopeApprovalsRead: Scope = "approvals:read";
 /**
  * ScopeAdminRead views platform administration (/admin GET). Held
  * only by an admin's own sign-in; the route's admin gate decides
@@ -2311,7 +2865,7 @@ export interface ScopeDefinition {
   /**
    * SignInOnly: only the account holder's own sign-in (browser session,
    * CLI login) holds it. No API key, workspace key, OAuth token, bound or
-   * grant session can be granted it or pass a check for it.
+   * grant session holds it (an own app's attested token: the account ones).
    */
   sign_in_only?: boolean;
   /**
@@ -2327,8 +2881,10 @@ export interface ScopeDefinition {
   costs_credits?: boolean;
   /**
    * Sandbox: a sandbox may be granted it (its inference.sh access,
-   * AgentVersionDTO.APIScopes, CreateSandboxRequest.APIScopes); the
-   * allowlist is models.SandboxMayHold.
+   * CreateSandboxRequest.APIScopes, and what an agent's sandboxes hold
+   * of AgentVersionDTO.APIScopes); the allowlist is
+   * models.SandboxMayHold. An agent version may also declare what only
+   * its tools' calls to this API hold (models.RunTokenMayHold).
    */
   sandbox?: boolean;
 }
@@ -2390,7 +2946,7 @@ export interface ScopesResponse {
    * AccountScopes are the account holder's own scopes (approvals,
    * profile and sessions, keys, billing writes) a sign-in may be approved
    * for: the device approval page offers them as their own section. No
-   * key or app is ever granted one.
+   * key is granted one, nor any app but the platform's own (attested).
    */
   account_scopes: ScopeDefinition[];
   /**
@@ -2575,6 +3131,13 @@ export interface SecretRequirement {
   key: string;
   description?: string;
   optional?: boolean;
+  /**
+   * Hosts are where the app sends the secret (api.acme.com, or
+   * .acme.com for every host under acme.com), by the rule a provider's
+   * hosts follow (models.ValidBoundHost). A suggestion shown to the
+   * secret's owner, who may allow them up front; never a grant.
+   */
+  hosts?: string[];
 }
 /**
  * CredentialRequirement is an entry under credentials: in inf.yml: a
@@ -2614,11 +3177,19 @@ export interface CredentialRequirement {
    */
   auth?: AuthMethod;
   /**
-   * The rest describe the platform api_key scheme a platform app's deploy
-   * catalogues for the slug: set on the scheme it creates, and filled into
+   * Mode is when a box gets the login: auto (empty) when the sandbox is
+   * made, ask on first use once a person approves it. It means something
+   * only where a box is given the login (a sandbox's credentials, an
+   * agent's credentials, which its sandboxes get); an app's or an MCP
+   * server's entry with a mode is refused (ValidateNoMode).
+   */
+  mode?: SandboxCredentialMode;
+  /**
+   * The rest describe the platform api_key provider a platform app's deploy
+   * catalogues for the slug: set on the provider it creates, and filled into
    * an existing one only where that is still empty (an admin's edit
    * stands). Any other deploy ignores them.
-   * DisplayName is the scheme's name ("Claude Code"); at most
+   * DisplayName is the provider's name ("Claude Code"); at most
    * MaxCredentialDisplayName characters.
    */
   display_name?: string;
@@ -2632,7 +3203,7 @@ export interface CredentialRequirement {
    */
   instructions?: string;
   /**
-   * DocsURL is the scheme's documentation link.
+   * DocsURL is the provider's documentation link.
    */
   docs_url?: string;
   /**
@@ -2643,7 +3214,7 @@ export interface CredentialRequirement {
   expires_after_days?: number /* int */;
 }
 /**
- * CompanySeed is a provider (the company behind a credential) as an app
+ * CompanySeed is a company (the one behind a credential) as an app
  * declares it: enough to create its catalog row when none exists.
  */
 export interface CompanySeed {
@@ -2739,6 +3310,16 @@ export interface AppSandbox {
    * capability on the host.
    */
   user_namespaces?: boolean;
+  /**
+   * RunsUserCode declares that the app runs code its caller supplies
+   * (python-executor, shell). Such code could change what the app's
+   * shared dirs hold for the next caller, so each user gets an isolated
+   * world of its own (TaskDispatchPayload.IsolationKey). Declared on the
+   * app's current version, it isolates every version of the app, older
+   * pinned ones included. It tightens the sandbox: it is not an
+   * exception (SandboxExceptions) and no review gates it.
+   */
+  runs_user_code?: boolean;
 }
 /**
  * AppVersionDTO is the API response for an app version.
@@ -2788,7 +3369,8 @@ export interface AppVersionDTO extends BaseModelDTO {
 export interface DeployWarning {
   /**
    * Code identifies the check: readonly_broad_credential,
-   * unused_credential, missing_annotations, unapproved_platform_scope.
+   * unused_credential, missing_annotations, unapproved_platform_scope,
+   * ram_capped, secret_without_hosts.
    */
   code: string;
   /**
@@ -3256,7 +3838,7 @@ export interface AuthProviderDTO extends BaseModelDTO, PermissionModelDTO {
   docs_url?: string;
   how_it_works?: string[];
   /**
-   * Instructions tell a person how to get what the scheme asks for:
+   * Instructions tell a person how to get what the provider asks for:
    * markdown, links allowed, at most MaxAuthProviderInstructions chars.
    */
   instructions?: string;
@@ -3266,7 +3848,11 @@ export interface AuthProviderDTO extends BaseModelDTO, PermissionModelDTO {
    * ExpiresAfterDays is how long a saved key lasts, in days; 0 is never.
    */
   expires_after_days: number /* int */;
-  auth_methods: AuthMethod[];
+  /**
+   * AuthMethods are the provider's methods, each with the hosts its
+   * secrets are bound to (read-only).
+   */
+  auth_methods: AuthMethodDTO[];
   /**
    * Where the OAuth app's client id and secret live in the team vault.
    */
@@ -3274,9 +3860,48 @@ export interface AuthProviderDTO extends BaseModelDTO, PermissionModelDTO {
   client_secret_key: string;
 }
 /**
+ * BoundHostsSource says where an auth method's effective bound hosts come from.
+ */
+export type BoundHostsSource = "" | "row" | "catalog";
+/**
+ * BoundHostsSourceNone: no hosts bound.
+ */
+export const BoundHostsSourceNone: BoundHostsSource = "";
+/**
+ * BoundHostsSourceRow: the method's own hosts.
+ */
+export const BoundHostsSourceRow: BoundHostsSource = "row";
+/**
+ * BoundHostsSourceCatalog: the in-code catalog's hosts for the provider,
+ * the row naming none.
+ */
+export const BoundHostsSourceCatalog: BoundHostsSource = "catalog";
+/**
+ * AuthMethodDTO is an auth method as a reader sees it: the stored method plus
+ * what binding makes of it. The bound_* fields are computed on read from the
+ * same code the egress binder uses; they are not stored, and are ignored when
+ * a create or update request carries them (those take shared.AuthMethod).
+ */
+export interface AuthMethodDTO extends AuthMethod {
+  /**
+   * BoundHosts are the hosts the method's secrets are bound to: the row's
+   * hosts, else the catalog's. Empty: not bound.
+   */
+  bound_hosts: string[];
+  /**
+   * BoundHostsSource is "row" or "catalog"; empty when BoundHosts is.
+   */
+  bound_hosts_source: BoundHostsSource;
+  /**
+   * BoundKeys are the secret keys that are bound (placeholders in a run);
+   * the method's other keys stay plain.
+   */
+  bound_keys: string[];
+}
+/**
  * AuthProviderCreateRequest registers how to connect to a team's own service.
  * ClientID and ClientSecret are its OAuth app: they are written to the
- * team's app row (a grant=credentials credential), not to the scheme.
+ * team's app row (a grant=credentials credential), not to the provider.
  */
 export interface AuthProviderCreateRequest {
   slug: string;
@@ -3291,7 +3916,7 @@ export interface AuthProviderCreateRequest {
   docs_url?: string;
   how_it_works?: string[];
   /**
-   * Instructions tell a person how to get what the scheme asks for:
+   * Instructions tell a person how to get what the provider asks for:
    * markdown, links allowed, at most MaxAuthProviderInstructions chars.
    */
   instructions?: string;
@@ -3304,7 +3929,7 @@ export interface AuthProviderCreateRequest {
   expires_after_days?: number /* int */;
   auth_methods: AuthMethod[];
   /**
-   * The OAuth app, required for a team scheme. A platform scheme's app
+   * The OAuth app, required for a team provider. A platform provider's app
    * is managed separately (PUT /credentials/{provider}/app).
    */
   client_id?: string;
@@ -3332,7 +3957,7 @@ export interface AuthProviderUpdateRequest {
   docs_url?: string;
   how_it_works?: string[];
   /**
-   * Instructions replaces the scheme's instructions (markdown, links
+   * Instructions replaces the provider's instructions (markdown, links
    * allowed, at most MaxAuthProviderInstructions chars): nil keeps
    * them, "" clears them.
    */
@@ -3349,8 +3974,8 @@ export interface AuthProviderUpdateRequest {
   client_secret?: string;
 }
 /**
- * AuthProviderHooksDTO lists the registered Go hooks a scheme spec may name
- * in each slot (GET /auth-schemes/hooks).
+ * AuthProviderHooksDTO lists the registered Go hooks an auth method may name
+ * in each slot (GET /auth-providers/hooks).
  */
 export interface AuthProviderHooksDTO {
   token_response: string[];
@@ -3358,12 +3983,12 @@ export interface AuthProviderHooksDTO {
   vars: string[];
   /**
    * AuthServerProfiles are the authorization server profiles flows without
-   * a scheme row (outbound MCP) pick from discovered metadata.
+   * an auth provider row (outbound MCP) pick from discovered metadata.
    */
   auth_server_profiles: string[];
 }
 /**
- * AuthProviderSeedResult is what POST /admin/auth-schemes/seed did: the
+ * AuthProviderSeedResult is what POST /admin/auth-providers/seed did: the
  * built-in definitions written as platform rows, and the logos looked up
  * for rows that had none, with the reason for each still without one.
  */
@@ -3591,6 +4216,12 @@ export interface BountyProgramDTO extends BaseModelDTO, PermissionModelDTO {
    * once a card is on file.
    */
   requires_payment_method: boolean;
+  /**
+   * RequiresReview holds each claim for staff approval: the claim is
+   * recorded as pending and pays only once approved. Off, every claim
+   * pays at once, including "text" and "none" proof that nothing checks.
+   */
+  requires_review: boolean;
   status: string;
   notice_text: string;
   notice_cooldown_hours: number /* int */;
@@ -3612,6 +4243,7 @@ export interface CreateBountyProgramRequest {
   proof_type: string;
   proof_form?: string;
   requires_payment_method: boolean;
+  requires_review: boolean;
   notice_text: string;
   notice_cooldown_hours: number /* int */;
   notice_priority: number /* int */;
@@ -3631,6 +4263,7 @@ export interface UpdateBountyProgramRequest {
   proof_type?: string;
   proof_form?: string;
   requires_payment_method?: boolean;
+  requires_review?: boolean;
   notice_text?: string;
   notice_cooldown_hours?: number /* int */;
   notice_priority?: number /* int */;
@@ -3647,7 +4280,22 @@ export interface BountySubmissionDTO extends BaseModelDTO, PermissionModelDTO {
   proof_ref: string;
   agent?: string;
   source?: string;
+  /**
+   * Status is granted (paid), pending (held for staff review, not paid
+   * yet) or rejected (reviewed and refused, never paid).
+   */
+  status: BountyClaimStatus;
+  reviewed_by?: string;
+  reviewed_at?: string /* RFC3339 */;
+  review_note?: string;
 }
+/**
+ * BountyClaimStatus is where a claim stands (BountySubmissionDTO.Status).
+ */
+export type BountyClaimStatus = "granted" | "pending" | "rejected";
+export const BountyClaimGranted: BountyClaimStatus = "granted";
+export const BountyClaimPending: BountyClaimStatus = "pending";
+export const BountyClaimRejected: BountyClaimStatus = "rejected";
 /**
  * SubmitBountyRequest is used to claim a bounty reward. proof_id names the
  * proof the program's proof_type asks for: an app (id or namespace/name) for
@@ -3661,7 +4309,9 @@ export interface SubmitBountyRequest {
   source?: string;
 }
 /**
- * SubmitBountyResponse is returned when claiming a bounty.
+ * SubmitBountyResponse is returned when claiming a bounty. A claim held for
+ * review has submission.status pending and no granted_amount: it pays once
+ * staff approve it.
  */
 export interface SubmitBountyResponse {
   submission: BountySubmissionDTO;
@@ -3709,6 +4359,13 @@ export interface ChatSettingsRequest {
    * cloud, private or private_first.
    */
   infra?: Infra;
+}
+/**
+ * ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+ * A null or absent ProjectID takes the chat out of its project.
+ */
+export interface ChatProjectRequest {
+  project_id?: string;
 }
 /**
  * ChatSettingsDTO is what POST /chats/{id}/settings answers with: the chat's
@@ -3784,6 +4441,38 @@ export interface ChatStrictnessDTO {
   effective: ChatStrictness;
 }
 /**
+ * ChatAgentConfigImpact is what changing a chat's agent config to a given
+ * one would cost the chat (POST /chats/{id}/agent/config/impact), worked out
+ * from the request its next model call would send.
+ */
+export interface ChatAgentConfigImpact {
+  /**
+   * ModelChanged: the new config runs another model (app).
+   */
+  model_changed: boolean;
+  /**
+   * CacheWarm: the chat's last reply was written moments ago, within the
+   * prompt cache's lifetime, on the config it runs on now.
+   */
+  cache_warm: boolean;
+  /**
+   * CacheLost: the cache is warm and the new config sends another prefix
+   * (model, system prompt or tools), so the next reply reads the whole
+   * conversation again at the uncached price.
+   */
+  cache_lost: boolean;
+  /**
+   * ThinkingLost: earlier replies carry saved thinking from a model the
+   * new config does not run, which is not sent to it.
+   */
+  thinking_lost: boolean;
+  /**
+   * CompactionNeeded: the conversation is past the new model's compaction
+   * point, so its next turn starts by summarizing.
+   */
+  compaction_needed: boolean;
+}
+/**
  * ChatAgentDTO is what POST /chats/{id}/agent answers with: the agent the
  * chat now runs on. A client merges it into the chat it holds.
  */
@@ -3793,6 +4482,10 @@ export interface ChatAgentDTO {
   agent?: AgentDTO;
   agent_version_id: string;
   agent_version?: AgentVersionDTO;
+  /**
+   * AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+   */
+  agent_draft_id?: string;
 }
 /**
  * ChatDTO for API responses
@@ -3813,6 +4506,12 @@ export interface ChatDTO extends BaseModelDTO, PermissionModelDTO, ProjectModelD
   agent?: AgentDTO;
   agent_version_id?: string;
   agent_version?: AgentVersionDTO;
+  /**
+   * AgentDraftID is the chat's own draft of its agent, when its config
+   * was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+   * on the draft while AgentVersionID is the same id.
+   */
+  agent_draft_id?: string;
   name: string;
   description: string;
   /**
@@ -3843,6 +4542,21 @@ export interface ChatDTO extends BaseModelDTO, PermissionModelDTO, ProjectModelD
    * subagent or branch. GET /chats filters on it.
    */
   origin: ChatOrigin;
+  /**
+   * LastMessage is the start of the latest text a person or the agent
+   * wrote in the chat, for a chat list. Absent until the chat has one.
+   */
+  last_message?: ChatLastMessageDTO;
+}
+/**
+ * ChatLastMessageDTO is a chat's latest message as a chat list shows it:
+ * who wrote it (user or assistant), the start of its text on one line, and
+ * when it was written.
+ */
+export interface ChatLastMessageDTO {
+  role: ChatMessageRole;
+  text: string;
+  created_at: string /* RFC3339 */;
 }
 /**
  * ChatMessageDTO for API responses
@@ -3962,6 +4676,20 @@ export interface PolicyLayerDTO {
    * an editable layer.
    */
   lint?: PolicyLintDTO[];
+  /**
+   * Inherited is the layer above this one (a team's org's) as far as
+   * this one leaves it in force: this layer takes over a usage kind only
+   * by setting a reach for it, so the org's reach and rules hold for
+   * every other kind, and its enforced ones for all. Absent when nothing
+   * of it is left, or when there is none.
+   */
+  inherited?: PolicyLayerDTO;
+  /**
+   * Revocable are the kinds of rule the caller may revoke on a layer
+   * that is not editable: a team's vault manager revokes its SecretSend
+   * rules, which "always" on a secret send wrote.
+   */
+  revocable?: PolicyKind[];
 }
 /**
  * PolicyRuleKindDTO is a kind a rule may have on a layer.
@@ -4183,44 +4911,136 @@ export interface AlwaysAllowOptionsDTO {
    */
   default?: string;
   /**
+   * DenyOptions are "always deny" on a secret send interrupt: rules of
+   * effect deny on the secret owner's rung, saved by the same POST
+   * .../always-allow with their key. Saved, every later send of the
+   * secret to the host is refused without asking. Empty elsewhere.
+   */
+  deny_options?: AlwaysAllowOptionDTO[];
+  /**
    * Unavailable says why there are no options: a policy allows only its
    * own rules, or no chat rule could allow this call.
    */
   unavailable?: string;
   /**
-   * SecretSend is set when the call is an agent of another team sending
-   * the runner's own secrets: what it sends and where. Approving the call
-   * sends them; the prompt names them.
+   * SecretSend is set when the call sends secrets: an agent of another
+   * team sending the runner's own with a call, or a secret send
+   * interrupt (a task's, a sandbox's) asking about one secret and host.
+   * Approving sends them; the prompt names them.
    */
   secret_send?: SecretSendDTO;
 }
 /**
- * SecretSendDTO is an agent of another team asking to send the runner's
- * secrets with a call: "alice/helper wants to send OPENAI_API_KEY to
- * alice.example". It rides on the call's approval interrupt (meta
- * secret_send) and on its always-allow options.
+ * SecretSendDTO is something asking to send secrets to a host: "alice/helper
+ * wants to send OPENAI_API_KEY to alice.example". It rides on a call's
+ * approval interrupt (meta secret_send) and on always-allow options.
  */
 export interface SecretSendDTO {
   /**
-   * Agent is the agent as people know it (namespace/name); AgentID is
-   * its id.
+   * Subject is what sends them, as a SecretSend rule names it: agent:<id>,
+   * app:<id>, sandbox:<id>; SubjectName is how people know it (the
+   * agent's or app's namespace/name, the sandbox's name).
    */
-  agent: string;
-  agent_id: string;
+  subject?: string;
+  subject_name?: string;
+  /**
+   * TaskID is the task that asked, on a task's send; SandboxID the
+   * sandbox's.
+   */
+  task_id?: string;
+  sandbox_id?: string;
+  /**
+   * Agent is the agent as people know it (namespace/name); AgentID is
+   * its id. Set for an agent's call.
+   */
+  agent?: string;
+  agent_id?: string;
   /**
    * AgentVersionID is the agent version making the call: approving the
    * prompt approves this version's send only.
    */
-  agent_version_id: string;
+  agent_version_id?: string;
   /**
-   * Host is where the call sends them.
+   * Host is where they are sent; "*" on a send that stands for many
+   * hosts.
    */
   host: string;
   /**
-   * Secrets are the runner's secrets the call sends, by name: secret
-   * keys (OPENAI_API_KEY) and logins (credential:github).
+   * Secret is the one secret a secret send interrupt asks about, by
+   * name; Secrets holds it too.
+   */
+  secret?: string;
+  /**
+   * Secrets are the secrets sent, by name: secret keys (OPENAI_API_KEY)
+   * and logins (credential:github).
    */
   secrets: string[];
+  /**
+   * DeclaredByApp: the app that asked lists Host under the secret's
+   * hosts: in inf.yml. A suggestion its author made, not a grant.
+   */
+  declared_by_app?: boolean;
+}
+/**
+ * AppSecretHostsDTO is GET /apps/{id}/secret-hosts: the hosts the app's
+ * version says each of its secrets goes to, and which of them the
+ * caller's workspace already allows for its own secret of that name
+ * (INF-1417). A declared host is never allowed by being declared.
+ */
+export interface AppSecretHostsDTO {
+  app_id: string;
+  version_id: string;
+  /**
+   * CanAllow: the caller may allow a declared host up front (a vault
+   * manager of the workspace).
+   */
+  can_allow: boolean;
+  secrets: AppSecretHostsSecret[];
+}
+/**
+ * AppSecretHostsSecret is one secrets: entry and its declared hosts;
+ * Hosts is empty for an entry that names none.
+ */
+export interface AppSecretHostsSecret {
+  key: string;
+  optional?: boolean;
+  hosts: AppSecretHostDTO[];
+}
+/**
+ * AppSecretHostDTO is one declared host of a secret.
+ */
+export interface AppSecretHostDTO {
+  host: string;
+  /**
+   * Allowed: the workspace's rules allow its secret of this name to go
+   * to Host from this app (a SecretSend rule).
+   */
+  allowed: boolean;
+  /**
+   * Unavailable says why Host cannot be allowed up front: a suffix
+   * entry (.example.com) is asked host by host when a run sends to it.
+   */
+  unavailable?: string;
+}
+/**
+ * AppSecretHostAllowRequest is POST /apps/{id}/secret-hosts/always-allow:
+ * allow the workspace's secret Key to go to Host, one the app's version
+ * declares, before any run asks. It saves what "always" on that send's
+ * interrupt saves (SecretSend *@<host>/team:<id>/<KEY>), and answers
+ * AlwaysAllowResultDTO.
+ */
+export interface AppSecretHostAllowRequest {
+  key: string;
+  host: string;
+  /**
+   * VersionID is the app version whose hosts: are read; "" the version
+   * the caller runs.
+   */
+  version_id?: string;
+  /**
+   * Option is an option key, as on the interrupt's; "" the default.
+   */
+  option?: string;
 }
 /**
  * AlwaysAllowRequest is POST /chats/{id}/tools/{toolId}/always-allow. The
@@ -4314,16 +5134,13 @@ export interface CompanyDTO {
   updated_at: string /* RFC3339 */;
 }
 /**
- * CompanyUpsertRequest is the body of PUT /admin/companies/{slug}. The
- * fields the admin form shows (display_name, description, icon_url,
- * category, docs_url, website, terms_url, privacy_url) are written as
- * sent, so an empty one clears the row's; display_name is the exception,
- * a company keeps its name when the body has none. The rest keep the
- * row's value when absent: status, supported_types, data_residency,
- * partner_config, and the other keys of metadata and legal, which merge
- * key by key. website, terms_url and privacy_url are the flat spelling of
- * metadata.website, legal.terms_url and legal.privacy_url and win over
- * the maps.
+ * CompanyUpsertRequest is the body of PUT /admin/companies/{slug}. A field
+ * the body leaves out keeps the row's value, so a caller sends only what it
+ * changes. description, icon_url, category, docs_url, website, terms_url
+ * and privacy_url clear when sent as "". display_name keeps the row's name
+ * when empty. metadata and legal merge key by key. website, terms_url and
+ * privacy_url are the flat spelling of metadata.website, legal.terms_url
+ * and legal.privacy_url and win over the maps.
  */
 export interface CompanyUpsertRequest {
   display_name?: string;
@@ -4345,12 +5162,19 @@ export interface CompanyUpsertRequest {
  * CompanyTreeDTO is a company with everything the platform holds for it
  * (GET /admin/companies/{slug}/tree): its platform-scoped auth providers, and
  * every platform-scoped credential row (OAuth apps, keys and logins) for
- * one of those schemes, each with the keys of its linked secrets.
+ * one of those providers, each with the keys of its linked secrets.
  */
 export interface CompanyTreeDTO {
   company: CompanyDTO;
   auth_providers: AuthProviderDTO[];
   credentials: CredentialDTO[];
+  /**
+   * DefaultApps is, by provider slug, the id of the platform's OAuth app
+   * a workspace without its own connects through (PUT
+   * /admin/credentials/{provider}/apps/{app}/default sets it). A provider
+   * with none is absent.
+   */
+  default_apps?: { [key: string]: string};
 }
 /**
  * ConnectTokens are tokens a provider minted while connecting, for grants
@@ -4442,8 +5266,9 @@ export const ContentTierContent: ContentTier = "content";
 export const ContentTierThirdParty: ContentTier = "third_party";
 /**
  * GenerateCoversRequest is the request body for POST
- * /admin/apps/{id}/covers/generate and /admin/agents/{id}/covers/generate:
- * staff have the platform generate an app's or agent's cover images.
+ * /apps/{id}/covers/generate and /agents/{id}/covers/generate, where the
+ * owning team (apps:write, agents:write) has the platform generate its
+ * app's or agent's cover images, and their /admin counterparts for staff.
  */
 export interface GenerateCoversRequest {
   prompt: string;
@@ -4481,6 +5306,11 @@ export interface CredentialDTO extends BaseModelDTO, PermissionModelDTO {
   account_name?: string;
   scopes: StringSlice;
   /**
+   * ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+   * not say which it granted (Credential.ScopesUnconfirmed).
+   */
+  scopes_unconfirmed?: boolean;
+  /**
    * AllowedScopes, on an OAuth app row (grant credentials), is every
    * scope a login through it may request; absent when any scope may be
    * (a team's own client by default). Never set on a login.
@@ -4492,12 +5322,75 @@ export interface CredentialDTO extends BaseModelDTO, PermissionModelDTO {
   is_primary: boolean;
   error_message?: string;
   /**
+   * Hosts are where the credential's keys go (CredentialHosts): copied
+   * from its auth provider when it was created, its owner's to change
+   * (PUT /credentials/{provider}/hosts). Absent on an OAuth app.
+   */
+  hosts?: CredentialHosts;
+  /**
    * Secrets are the secret rows linked to the credential (a key's values),
    * by row and key, never by value. Filled on the vault's api_key configs,
    * on a config's app when it is the caller's workspace's own (which of
    * its keys are set) and on the admin provider tree.
    */
   secrets?: CredentialSecretRef[];
+  /**
+   * Fields are the login's own settings (SecretFieldConfig.Login) as its
+   * provider reads them off the row, by field key: what the form that
+   * edits them starts from. Filled on a config's logins the caller's
+   * workspace holds; never on a managed view, never a secret.
+   */
+  fields?: { [key: string]: string};
+}
+/**
+ * CredentialHosts are where a credential's keys go: the host fields of its
+ * auth provider's method (shared.AuthMethod Hosts, Sign[].Hosts,
+ * Bot.Hosts), copied from the auth provider when the credential is created
+ * and its owner's to change after. Only these are read when the
+ * credential's keys are bound; how each key is placed (in, param_name,
+ * value_prefix, in_body, jwt, sign, transport) stays the auth provider's.
+ * Each entry is a host as an auth method's hosts take one: exact, with its
+ * port when not the default, or beginning with a dot for every host under
+ * a domain (models.ValidBoundHost). No host: the key is bound nowhere.
+ */
+export interface CredentialHosts {
+  /**
+   * Hosts are where every key the method binds goes (AuthMethod.Hosts):
+   * a pasted key's fields, a minted token, an access token. A signing
+   * pair with hosts of its own and the bot token go to theirs.
+   */
+  hosts: string[];
+  /**
+   * Sign are the hosts a signing pair signs toward, by the pair's key_id
+   * (AuthMethodSign.Hosts); a pair not named here signs toward Hosts.
+   */
+  sign?: { [key: string]: string[]};
+  /**
+   * Bot are the hosts the login's bot token goes to (AuthMethodBot.Hosts).
+   */
+  bot?: string[];
+}
+/**
+ * OAuthAppDTO is one OAuth app a provider's logins can go through
+ * (grant=credentials), as the caller sees it. DisplayName tells it apart
+ * from the provider's other apps.
+ */
+export interface OAuthAppDTO extends CredentialDTO {
+  /**
+   * HookURL is where the app delivers its events; empty when the
+   * provider's apps deliver none.
+   */
+  hook_url?: string;
+  /**
+   * Default: a connect that names no app goes through this one.
+   */
+  default: boolean;
+  /**
+   * Usual: the owner's usual app for the provider (PUT
+   * /credentials/{provider}/app). Another app (POST
+   * /credentials/{provider}/apps) serves only a connect that names it.
+   */
+  usual: boolean;
 }
 /**
  * CredentialSecretRef names one secret linked to a credential: the row's
@@ -4509,18 +5402,32 @@ export interface CredentialSecretRef {
   updated_at: string /* RFC3339 */;
 }
 /**
- * CredentialAppRequest is the body of PUT /credentials/{provider}/app: the
- * OAuth app's keys by name (SLACK_CLIENT_ID). An omitted key keeps its
- * stored value.
+ * CredentialAppRequest is the body of PUT /credentials/{provider}/app (the
+ * provider's usual app), POST /credentials/{provider}/apps (another app) and
+ * PUT /credentials/{provider}/apps/{id} (one app): the OAuth app's keys by
+ * name (SLACK_CLIENT_ID). An omitted key keeps its stored value.
  */
 export interface CredentialAppRequest {
   values: { [key: string]: string};
   /**
-   * Scope names which of the caller's apps is written: empty for its usual
+   * Name tells the app apart from the provider's other apps
+   * (CredentialDTO.DisplayName). Required for another app; omitted keeps
+   * the stored name.
+   */
+  name?: string;
+  /**
+   * Scope names which of the caller's apps is written (PUT
+   * /credentials/{provider}/app), or where another app is held (POST
+   * /credentials/{provider}/apps): empty for its usual
    * one (the platform's for the platform team, else the team's), "team"
-   * for the team's own. The platform team sends "team" for a client that
+   * for the team's own, "user" for the caller's personal one (any member;
+   * CredentialConfigDTO.PersonalApp). The platform team sends "team" for a client that
    * is its own account with the provider and must not serve every
-   * workspace.
+   * workspace. On PUT /credentials/{provider}/apps/{id} it moves that app
+   * to the level named ("team", "platform", "user"): who can connect
+   * through it changes, its id, hook URL and keys do not. The usual app
+   * stays where it is, and a level that a connection already made
+   * through the app could not reach is refused.
    */
   scope?: string;
   /**
@@ -4578,8 +5485,16 @@ export interface CredentialScopeRequest {
   scope: CredentialScope;
 }
 /**
+ * CredentialHostsRequest is the body of PUT /credentials/{provider}/hosts
+ * (?identifier= names the account): the credential's hosts, whole. A group
+ * left out is emptied: the keys it bound are bound nowhere.
+ */
+export interface CredentialHostsRequest {
+  hosts: CredentialHosts;
+}
+/**
  * CompanySummary is the company a credential slug belongs to: the
- * providers row's identity, for grouping and display.
+ * companies row's identity, for grouping and display.
  */
 export interface CompanySummary {
   slug: string;
@@ -4613,12 +5528,18 @@ export interface CredentialConfigDTO {
   how_it_works?: string[];
   /**
    * Instructions tell a person how to get what this credential asks for
-   * (markdown, links allowed): the auth scheme's.
+   * (markdown, links allowed): the auth provider's.
    */
   instructions?: string;
   docs_url?: string;
   secret_fields?: SecretFieldConfig[];
-  allows_byok: boolean;
+  /**
+   * PlatformProvided: the platform supplies this provider (a connected
+   * api_key login or OAuth app of its own), so a team's own credential of
+   * it is BYOK and needs feature:byok. False for a provider the platform
+   * supplies nothing for, an MCP server's provider and custom.
+   */
+  platform_provided: boolean;
   /**
    * ExpiresAfterDays is how long a saved key lasts, in days: a key counts
    * as expired that long after it is saved (its credential's expires_at).
@@ -4648,6 +5569,13 @@ export interface CredentialConfigDTO {
    */
   own_app_scope?: CredentialScope;
   /**
+   * PersonalApp: a member can hold an app of their own for this provider
+   * (CredentialAppRequest.Scope "user"), which only the logins they
+   * connect through it use. False where the provider's apps deliver
+   * events to the workspace.
+   */
+  personal_app?: boolean;
+  /**
    * AppNoun is what that app is called ("GitHub App") when it is not an
    * OAuth sign-in app: its logins connect something other than a person
    * signing in (an installation). Empty: an OAuth app logins sign in
@@ -4660,6 +5588,14 @@ export interface CredentialConfigDTO {
    * deliver none.
    */
   hook_url?: string;
+  /**
+   * Apps is every OAuth app the caller can connect through for this
+   * provider: the workspace's own, its org's and the platform's, App
+   * among them. More than one when a workspace holds another app next to
+   * its usual one; a connect then names the one it goes through
+   * (CredentialConnectRequest.AppCredentialID).
+   */
+  apps?: (OAuthAppDTO | undefined)[];
   /**
    * AuthProviderID is set when the provider is one the team defined
    * itself (models.AuthProvider), so the UI can offer edit and remove.
@@ -4682,6 +5618,30 @@ export interface CredentialConfigDTO {
    * used where none is named.
    */
   multi_account: boolean;
+  /**
+   * Methods are the ways to connect a login, one action each, Type's
+   * first: a sign-in, or a key pasted into its Fields. Slack has both.
+   */
+  methods?: CredentialMethodDTO[];
+}
+/**
+ * CredentialMethodDTO is one way to connect a login to a provider.
+ */
+export interface CredentialMethodDTO {
+  /**
+   * Type is the login it makes: oauth to sign in (through the config's
+   * app, whose keys are the config's SecretFields), api_key and the
+   * other key types to paste Fields.
+   */
+  type: string;
+  /**
+   * Fields are what a person pastes. None for a sign-in.
+   */
+  fields?: SecretFieldConfig[];
+  /**
+   * Instructions tell a person how to get them (markdown).
+   */
+  instructions?: string;
 }
 /**
  * SecretFieldConfig defines a secret field for the UI
@@ -4693,7 +5653,26 @@ export interface SecretFieldConfig {
   sensitive: boolean;
   optional: boolean;
   /**
-   * Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+   * Plain: the value is not a secret (shared.SecretField.Plain), a
+   * setting the form may show as typed.
+   */
+  plain?: boolean;
+  /**
+   * Login: the value is a setting of the login itself (a GCP project's
+   * id): given with the connect (CredentialConnectRequest.Fields),
+   * verified by the provider and kept on the login's row, its one copy;
+   * never saved as a secret. A login field is plain.
+   */
+  login?: boolean;
+  /**
+   * LoginOnly: a login field that is the login's alone (a workload
+   * identity pool's id): kept on its row to mint with, given to no run.
+   * A login field without it reaches every run the login serves, under
+   * its key, as configuration.
+   */
+  login_only?: boolean;
+  /**
+   * Pattern is the method field's pattern (shared.SecretField.Pattern).
    */
   pattern?: string;
 }
@@ -4702,6 +5681,10 @@ export interface SecretFieldConfig {
  */
 export interface CreditGrantDTO extends BaseModelDTO, PermissionModelDTO {
   type: CreditGrantType;
+  /**
+   * Funding is paid (a payment is behind it) or free (given away).
+   */
+  funding: CreditFunding;
   notes?: string;
   amount: number /* int64 */;
   expires_at?: string /* RFC3339 */;
@@ -4715,6 +5698,11 @@ export interface CreditGrantDTO extends BaseModelDTO, PermissionModelDTO {
 export interface BalanceBreakdown {
   total: number /* int64 */;
   by_type: { [key: string]: number /* int64 */};
+  /**
+   * Paid and Free split Total by the grants' funding.
+   */
+  paid: number /* int64 */;
+  free: number /* int64 */;
   expiring: ExpiringGrant[];
 }
 /**
@@ -4851,13 +5839,26 @@ export type EgressGrantSource =
   | "sandbox_create"
   | "owner_approval"
   | "connected_offer"
-  | "reconnect";
+  | "reconnect"
+  | "owner_added"
+  | "box_request";
 export const EgressGrantSourceAppDeclared: EgressGrantSource = "app_declared";
 export const EgressGrantSourceAgentConfig: EgressGrantSource = "agent_config";
 export const EgressGrantSourceSandboxCreate: EgressGrantSource = "sandbox_create";
 export const EgressGrantSourceOwnerApproval: EgressGrantSource = "owner_approval";
 export const EgressGrantSourceConnectedOffer: EgressGrantSource = "connected_offer";
 export const EgressGrantSourceReconnect: EgressGrantSource = "reconnect";
+/**
+ * EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+ * made already (POST /sandboxes/{id}/grants).
+ */
+export const EgressGrantSourceOwnerAdded: EgressGrantSource = "owner_added";
+/**
+ * EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+ * the login (POST /sandboxes/{id}/grants/requests); allowed only once
+ * the owner approves.
+ */
+export const EgressGrantSourceBoxRequest: EgressGrantSource = "box_request";
 /**
  * EgressGrantReason is why a grant was declined or ended.
  */
@@ -4869,7 +5870,8 @@ export type EgressGrantReason =
   | "expired_lifetime"
   | "scopes_missing"
   | "scope_ended"
-  | "revoked_by_owner";
+  | "revoked_by_owner"
+  | "rules_changed";
 export const EgressGrantReasonDeclined: EgressGrantReason = "declined";
 export const EgressGrantReasonLoginDeleted: EgressGrantReason = "login_deleted";
 export const EgressGrantReasonLoginDisconnected: EgressGrantReason = "login_disconnected";
@@ -4878,6 +5880,11 @@ export const EgressGrantReasonExpiredLifetime: EgressGrantReason = "expired_life
 export const EgressGrantReasonScopesMissing: EgressGrantReason = "scopes_missing";
 export const EgressGrantReasonScopeEnded: EgressGrantReason = "scope_ended";
 export const EgressGrantReasonRevokedByOwner: EgressGrantReason = "revoked_by_owner";
+/**
+ * EgressGrantReasonRulesChanged: a secret's grant a rule allowed, whose
+ * owner's rules no longer allow it. The next use decides again.
+ */
+export const EgressGrantReasonRulesChanged: EgressGrantReason = "rules_changed";
 /**
  * EgressGrantDTO is one decision that a task or a sandbox may use a
  * provider's login through the engine's egress gateway: what was allowed,
@@ -4914,6 +5921,11 @@ export interface EgressGrantDTO {
    * Reason is why it was declined or ended.
    */
   reason?: EgressGrantReason;
+  /**
+   * InterruptID is the open ask while asked: the interrupt its owner
+   * answers (POST /interrupts/{id}/resolve).
+   */
+  interrupt_id?: string;
   created_at: string /* RFC3339 */;
   updated_at: string /* RFC3339 */;
   ended_at?: string /* RFC3339 */;
@@ -4943,6 +5955,64 @@ export interface WsEgressRevokePayload {
   reason?: string;
 }
 /**
+ * AddSandboxGrantsRequest is POST /sandboxes/{id}/grants: the owner adds
+ * logins to a sandbox made already, as create's credentials do (the same
+ * entries, checked the same way): each becomes the sandbox's grant in its
+ * mode (auto allowed now, with the login resolved now; ask asked on first
+ * use) and joins its credentials, so a restart keeps it. A box running on
+ * an engine that takes egress_grant gets the new bindings at once; any
+ * other gets them at its next lookup or start. Owner only, scope
+ * sandboxes:write; a sandbox's own token never grants itself a login.
+ */
+export interface AddSandboxGrantsRequest {
+  credentials: SandboxCredential[];
+}
+/**
+ * SandboxGrantRequestBody is POST /sandboxes/{id}/grants/requests, called
+ * with the sandbox's own token: the box asks its owner for Provider's
+ * login (a provider slug). It never grants: the owner is asked (a
+ * notification and email; answered at POST /interrupts/{id}/resolve), and
+ * the answer is the grant's. Asking again while an ask is open returns the
+ * same one. The answer is the sandbox's grant of Provider: allowed when it
+ * has the login already, asked (InterruptID) while the owner decides.
+ */
+export interface SandboxGrantRequestBody {
+  provider: string;
+}
+/**
+ * SandboxEnvResponse is GET /sandboxes/{id}/env, called with the
+ * sandbox's own token or box key: the placeholder each of its logins
+ * travels as, by the name a tool reads it from (GH_TOKEN), for a process
+ * a remote_exec did not start (belt sandbox env). Placeholders only,
+ * never a value: the gateway swaps a placeholder for its value at egress.
+ * The same set every remote_exec's Env carries: the bindings the box's
+ * gateway holds (allowed, or asked on first use). ?name= keeps that one
+ * name. Empty on an engine that does not take the API's placeholders.
+ */
+export interface SandboxEnvResponse {
+  env: { [key: string]: string};
+}
+/**
+ * WsEgressGrantPayload is egress_grant, API to engine: the sandbox
+ * SandboxID was given logins while its box runs (the owner added them, or
+ * approved the box's request). Bound are their pending bindings, exactly
+ * as a lookup answer names them (EgressResolveResponse.Bound: name, hosts,
+ * form, mode, pending, no value). Sent only to an engine with
+ * EngineCapabilityEgressGrantPush; any other gets the bindings at its next
+ * lookup or the box's next start.
+ * The engine adds them to the running box as it adds a lookup answer's new
+ * pending bindings (gateway sandbox.renewed: no policy reset, no dropped
+ * connection), and forgets its lookup memo for every host they name, so
+ * the next request to one of those hosts asks again instead of waiting out
+ * the memo. A binding the box holds already keeps its placeholder and its
+ * held value. Values come later, on first use, through
+ * POST /engines/{id}/egress/resolve as for any pending binding. No ack.
+ */
+export interface WsEgressGrantPayload {
+  sandbox_id: string;
+  bound: BoundSecret[];
+}
+/**
  * WsEgressRevokeAckPayload is egress_revoke_ack, engine to API: the
  * engine applied revoke ID (WsEgressRevokePayload.ID).
  */
@@ -4960,6 +6030,65 @@ export interface WsEgressAnswerPayload {
   task_id?: string;
   sandbox_id?: string;
   names: string[];
+}
+/**
+ * SecretHostsRequest is POST /secrets/hosts: the team's secret keys to
+ * read where they went, at most MaxSecretHostsKeys.
+ */
+export interface SecretHostsRequest {
+  keys: string[];
+}
+/**
+ * SecretHostsResponse is POST /secrets/hosts: where each of the
+ * team's secrets named went, by key, as GET /secrets/{key}/hosts says it
+ * for one (the newest grant that gave it, per host). Every key asked
+ * about is present; one that went nowhere has none.
+ */
+export interface SecretHostsResponse {
+  hosts: { [key: string]: EgressGrantDTO[]};
+  /**
+   * Allowed are the hosts each key's owner allows it to go to
+   * (SecretAllowedHostDTO), by key; every key asked about is present.
+   * For a key a credential holds, its credential's hosts for it (no
+   * rule_id), and nothing else.
+   */
+  allowed: { [key: string]: SecretAllowedHostDTO[]};
+}
+/**
+ * SecretAllowedHostDTO is one host a secret's owner allows it to go to:
+ * the SecretSend allow rule "*@<host>/<owner>/<KEY>" on the owner's rung
+ * (the team's governance policy for a team's secret, the person's own
+ * rules for theirs), as "always" on a send of it writes. The rule is the
+ * store: removing the host removes it.
+ */
+export interface SecretAllowedHostDTO {
+  host: string;
+  rule_id: string;
+}
+/**
+ * SecretHostsSetRequest is PUT /secrets/{key}/hosts: every host the key
+ * may go to, as its owner writes them. For a loose key (no credential
+ * holds it): SecretSend allow rules (api.example.com, a port when not the
+ * default; no scheme, path, wildcard or .suffix entry), at most
+ * MaxSecretAllowedHosts; a host not listed that was allowed is removed,
+ * and its live grants end; empty removes them all. For a key a credential
+ * holds: the credential's hosts for it (CredentialHosts, its owner's to
+ * write, a .suffix entry allowed), which the credential's other keys in
+ * the same list share; the login's live grants end.
+ */
+export interface SecretHostsSetRequest {
+  hosts: string[];
+}
+/**
+ * SecretAllowedHostsDTO is PUT /secrets/{key}/hosts' answer: the key's
+ * allowed hosts after the write. For a key a credential holds,
+ * CredentialID names it and the hosts are its credential's for the key
+ * (no rule_id).
+ */
+export interface SecretAllowedHostsDTO {
+  key: string;
+  credential_id?: string;
+  hosts: SecretAllowedHostDTO[];
 }
 /**
  * EngineConfig holds engine configuration (no gorm tags).
@@ -5175,7 +6304,14 @@ export type EngineCapability =
   | "sized_workers"
   | "sandbox_snapshots"
   | "sandbox_snapshot_store"
-  | "task_env";
+  | "task_env"
+  | "egress_forms"
+  | "egress_h2"
+  | "egress_host_suffix"
+  | "egress_host_any"
+  | "egress_grant_push"
+  | "egress_placeholders"
+  | "isolation_key";
 /**
  * EngineCapabilityEgressGateway: the engine runs its sandboxes behind
  * the egress gateway, so it can take bound secrets (the v2 secrets
@@ -5263,6 +6399,67 @@ export const EngineCapabilitySandboxSnapshotStore: EngineCapability = "sandbox_s
  * only to an engine that has it.
  */
 export const EngineCapabilityTaskEnv: EngineCapability = "task_env";
+/**
+ * EngineCapabilityEgressForms: the engine's gateway takes the forms a
+ * bound value goes by beyond a header or a query parameter: in a
+ * request body (BoundForm.Body) and as a token it signs with the value
+ * (BoundForm.JWT, HS256). A binding in such a form is sent to no other
+ * engine (EngineCapabilities.Takes), and a task that may get one
+ * requires it (Task.Requires).
+ */
+export const EngineCapabilityEgressForms: EngineCapability = "egress_forms";
+/**
+ * EngineCapabilityEgressH2: the engine's gateway speaks HTTP/2 with a
+ * sandbox whose TLS it terminates and with the bound host, so a client
+ * that speaks nothing else (gRPC) gets its bound value placed. A task
+ * given a key of a provider used over HTTP/2 (BoundKey.H2) requires it
+ * (Task.Requires): on any other engine the client could not connect.
+ */
+export const EngineCapabilityEgressH2: EngineCapability = "egress_h2";
+/**
+ * EngineCapabilityEgressHostSuffix: the engine's gateway reads a bound
+ * host that begins with a dot (".example.com") as every host under
+ * that domain (models.HostBoundAt). Any other engine would read the
+ * entry as a name no host has: it is sent none
+ * (EngineCapabilities.Takes), and a task that may get one requires it.
+ */
+export const EngineCapabilityEgressHostSuffix: EngineCapability = "egress_host_suffix";
+/**
+ * EngineCapabilityEgressHostAny: the engine's gateway reads a binding
+ * whose hosts are BoundHostAny as one for any host, asked about per
+ * host: it is sent pending, and the API gives its value toward a host
+ * only when the egress decision allows it there. Any other engine is
+ * sent none (EngineCapabilities.Takes), and a task that may get one
+ * requires it.
+ */
+export const EngineCapabilityEgressHostAny: EngineCapability = "egress_host_any";
+/**
+ * EngineCapabilityEgressGrantPush: the engine takes egress_grant
+ * (WsEgressGrantPayload): pending bindings added to a running
+ * sandbox's box at once, as a lookup answer's are, its lookup memo for
+ * their hosts forgotten. Any other engine gets them at the box's next
+ * lookup or start.
+ */
+export const EngineCapabilityEgressGrantPush: EngineCapability = "egress_grant_push";
+/**
+ * EngineCapabilityEgressPlaceholders: the engine's gateway puts a
+ * managed sandbox's binding in force with the placeholder the API
+ * sends (BoundSecret.Placeholder) and refuses a malformed one. Only a
+ * sandbox on such an engine is given its placeholders after start
+ * (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
+ * its own, which the API does not know.
+ */
+export const EngineCapabilityEgressPlaceholders: EngineCapability = "egress_placeholders";
+/**
+ * EngineCapabilityIsolationKey: the engine gives a task dispatched with
+ * an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+ * and caches of that key's own, and the app's code and installed
+ * packages read-only, so code the caller supplies cannot change what
+ * another key's runs load. A task of a version that runs its caller's
+ * code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+ * other engine would give it the app's shared dirs.
+ */
+export const EngineCapabilityIsolationKey: EngineCapability = "isolation_key";
 /**
  * EngineCapabilities is a set of capabilities, kept as a list. Nil and
  * empty are the same: nothing beyond the base contract.
@@ -5493,11 +6690,13 @@ export type ErrorCode =
   | "requirements_not_met"
   | "team_role_required"
   | "in_other_workspace"
+  | "staff_view_available"
   | "visibility_not_allowed"
   | "blocked_by_usage_policy"
   | "last_owner"
   | "account_deactivated"
   | "account_banned"
+  | "sso_required"
   | "publish_quarantined"
   | "file_in_use"
   | "person_required"
@@ -5506,7 +6705,9 @@ export type ErrorCode =
   | "insufficient_scope"
   | "invalid_scope"
   | "impersonation_reason_required"
+  | "workspace_not_member"
   | "mcp_auth_expired"
+  | "mcp_insufficient_scope"
   | "admin_session_required"
   | "admin_scopes_not_approved"
   | "cli_session_required"
@@ -5523,18 +6724,22 @@ export type ErrorCode =
   | "purchase_required"
   | "payment_required"
   | "payment_method_required"
+  | "payment_declined"
   | "form_closed"
   | "already_submitted"
   | "notifications_disabled"
   | "already_claimed"
   | "already_entitled"
   | "request_open"
+  | "nothing_to_invoice"
+  | "nothing_to_grant"
   | "invalid_code"
   | "already_processed"
   | "expired"
   | "code_confirmation_required"
   | "app_retired"
   | "listing_not_live"
+  | "version_not_reviewed"
   | "app_maintenance"
   | "invalid_transition"
   | "maintenance"
@@ -5592,6 +6797,15 @@ export const ErrorCodeTeamRoleRequired: ErrorCode = "team_role_required";
  */
 export const ErrorCodeInOtherWorkspace: ErrorCode = "in_other_workspace";
 /**
+ * ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+ * team they are not in, without the platform power that would have let
+ * them (it timed out, or was dropped to open user content). Anyone else
+ * gets the not found. The client offers to view as the team
+ * (StaffViewAvailableMeta): a recorded reason and the impersonation
+ * grant, then the request again.
+ */
+export const ErrorCodeStaffViewAvailable: ErrorCode = "staff_view_available";
+/**
  * ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
  * visibility asked for (models.VisibilityDeclarer): a task, a flow run
  * or an engine is private or team, never org, public or unlisted.
@@ -5616,6 +6830,12 @@ export const ErrorCodeLastOwner: ErrorCode = "last_owner";
  */
 export const ErrorCodeAccountDeactivated: ErrorCode = "account_deactivated";
 export const ErrorCodeAccountBanned: ErrorCode = "account_banned";
+/**
+ * ErrorCodeSSORequired (403): the account's organization enforces its
+ * SAML single sign-on, so a sign-in by any other method (magic link,
+ * OAuth) is refused. Sign in through the organization's SSO.
+ */
+export const ErrorCodeSSORequired: ErrorCode = "sso_required";
 /**
  * ErrorCodePublishQuarantined (403): the account may not make the row
  * public or unlisted yet: it is new (younger than 72 hours), its email
@@ -5663,7 +6883,22 @@ export const ErrorCodeInvalidScope: ErrorCode = "invalid_scope";
  * Clients stop viewing as the team on it.
  */
 export const ErrorCodeImpersonationReasonRequired: ErrorCode = "impersonation_reason_required";
+/**
+ * ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+ * of its person's workspaces (X-Team-ID) named one they may not act as:
+ * not a member, removed, or the workspace archived or suspended. The
+ * token itself stands; a client goes back to a workspace it lists (GET
+ * /teams), or sends no X-Team-ID for the one it signed in to.
+ */
+export const ErrorCodeWorkspaceNotMember: ErrorCode = "workspace_not_member";
 export const ErrorCodeMCPAuthExpired: ErrorCode = "mcp_auth_expired";
+/**
+ * ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
+ * its login for want of a scope (RFC 6750 insufficient_scope). The
+ * meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
+ * them to the login (POST /credentials/{provider}/scopes) mends it.
+ */
+export const ErrorCodeMCPInsufficientScope: ErrorCode = "mcp_insufficient_scope";
 /**
  * Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
  * platform admin's credential that carries no admin power reached an
@@ -5732,6 +6967,12 @@ export const ErrorCodePaymentRequired: ErrorCode = "payment_required";
  */
 export const ErrorCodePaymentMethodRequired: ErrorCode = "payment_method_required";
 /**
+ * ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+ * charge of a saved card; the message is its reason. Not a 402: the
+ * caller is not asked to pay first.
+ */
+export const ErrorCodePaymentDeclined: ErrorCode = "payment_declined";
+/**
  * Form submissions (409): the form is not open, or its submit policy
  * already holds the caller's submission.
  */
@@ -5753,6 +6994,18 @@ export const ErrorCodeAlreadyClaimed: ErrorCode = "already_claimed";
  */
 export const ErrorCodeAlreadyEntitled: ErrorCode = "already_entitled";
 export const ErrorCodeRequestOpen: ErrorCode = "request_open";
+/**
+ * ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
+ * that owes nothing beyond its open invoices (GET /admin/invoices/preview
+ * shows the due amount).
+ */
+export const ErrorCodeNothingToInvoice: ErrorCode = "nothing_to_invoice";
+/**
+ * ErrorCodeNothingToGrant (400): a scope grant (POST /device/auth/grant,
+ * POST /apikeys/{id}/scopes) asked only for scopes the credential
+ * already holds.
+ */
+export const ErrorCodeNothingToGrant: ErrorCode = "nothing_to_grant";
 /**
  * Authorization codes (device sign-in, admin elevation) (400): the code
  * is unknown, already approved or denied, or past its expiry.
@@ -5778,6 +7031,12 @@ export const ErrorCodeAppRetired: ErrorCode = "app_retired";
  * took it down.
  */
 export const ErrorCodeListingNotLive: ErrorCode = "listing_not_live";
+/**
+ * VersionNotReviewed (403): the caller named a version (a pin) of an
+ * app, agent or skill listed in the store that store review did not
+ * pass, and does not own it. Pin a reviewed version or @live.
+ */
+export const ErrorCodeVersionNotReviewed: ErrorCode = "version_not_reviewed";
 export const ErrorCodeAppMaintenance: ErrorCode = "app_maintenance";
 export const ErrorCodeInvalidTransition: ErrorCode = "invalid_transition";
 /**
@@ -5825,6 +7084,13 @@ export interface InOtherWorkspaceMeta {
   team_id: string;
 }
 /**
+ * StaffViewAvailableMeta is the meta of a staff_view_available error: the
+ * team that owns the row, to view as.
+ */
+export interface StaffViewAvailableMeta {
+  team_id: string;
+}
+/**
  * VisibilityNotAllowedMeta is the meta of a visibility_not_allowed error:
  * the resource, the visibility refused and the ones it may take.
  */
@@ -5840,6 +7106,26 @@ export interface VisibilityNotAllowedMeta {
  */
 export interface ScopeRefusedMeta {
   required_scope: Scope;
+  /**
+   * APIKeyID is the id of the API key the request was made with, when it
+   * was one and the scope is one a key may hold (insufficient_scope): its
+   * holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
+   * for another credential.
+   */
+  api_key_id?: string;
+}
+/**
+ * MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
+ * the server, the login provider to add scopes on, the scopes the server's
+ * challenge asked for and its own explanation. Adding scopes re-authorizes
+ * what the login holds along with these, so nothing held is lost.
+ */
+export interface MCPInsufficientScopeMeta {
+  server: string;
+  provider: string;
+  identifier?: string;
+  scopes: string[];
+  description?: string;
 }
 /**
  * PaymentMethodRequiredMeta is the meta of a payment_method_required error.
@@ -5911,17 +7197,6 @@ export interface ExecRunDTO extends BaseModelDTO, PermissionModelDTO {
   output_truncated: boolean;
 }
 /**
- * ExecRunWaitDTO is a dispatch that waited for its run (POST
- * /remotes/{id}/execs?wait=N): the run as it was when it ended or the wait
- * ran out (a status that is not terminal: it is still going), with the last
- * MiB of each stream. The whole output is at GET /execs/{id}/output.
- */
-export interface ExecRunWaitDTO {
-  run?: ExecRunDTO;
-  stdout: string;
-  stderr: string;
-}
-/**
  * ExecRunOutputDTO is one sequenced chunk of a run's output.
  */
 export interface ExecRunOutputDTO {
@@ -5942,8 +7217,54 @@ export interface ExecRunCreateRequest {
   args?: string[];
   cwd?: string;
   env?: string[];
+  /**
+   * Stdin is written to the command's standard input, which is then
+   * closed. It is sent to the host and not stored: the run's record
+   * does not keep it. Not with Pty.
+   */
+  stdin?: string;
   pty?: boolean;
   timeout_ms?: number /* int */;
+}
+/**
+ * ExecCommand names a command an exec run gives the daemon.
+ */
+export type ExecCommand = "belt:fs";
+/**
+ * ExecFSCommand is the command belt's daemon answers itself, with no
+ * process and no shell: a file operation for the agent file tools. The
+ * run's Args are the operation (read, write, edit, glob, grep) and the
+ * path; its Stdin is an ExecFSInput as JSON.
+ */
+export const ExecFSCommand: ExecCommand = "belt:fs";
+/**
+ * ExecFSInput is a file operation's input (ExecFSCommand).
+ */
+export interface ExecFSInput {
+  /**
+   * read: the first line to return (1-based) and how many.
+   */
+  offset?: number /* int */;
+  limit?: number /* int */;
+  /**
+   * write
+   */
+  content?: string;
+  /**
+   * edit
+   */
+  old_string?: string;
+  new_string?: string;
+  replace_all?: boolean;
+  /**
+   * glob and grep: the pattern. grep: Glob keeps only files it matches.
+   */
+  pattern?: string;
+  glob?: string;
+  output_mode?: string;
+  ignore_case?: boolean;
+  context_lines?: number /* int */;
+  head_limit?: number /* int */;
 }
 /**
  * FileMetadata holds probed media metadata cached on File records.
@@ -6320,6 +7641,12 @@ export interface FormDTO extends BaseModelDTO, PermissionModelDTO {
   schema: any;
   status: FormStatus;
   submit_policy: FormSubmitPolicy;
+  /**
+   * NotifyOnSubmission emails the form's creator on each new submission;
+   * WeeklyDigest emails them a weekly summary. Both off by default.
+   */
+  notify_on_submission: boolean;
+  weekly_digest: boolean;
 }
 /**
  * FormSubmissionDTO is one set of answers to a form.
@@ -6344,6 +7671,12 @@ export interface CreateFormRequest {
   schema?: any;
   submit_policy?: FormSubmitPolicy;
   visibility?: Visibility;
+  /**
+   * NotifyOnSubmission and WeeklyDigest switch on the owner's emails
+   * (FormDTO); both default to off.
+   */
+  notify_on_submission?: boolean;
+  weekly_digest?: boolean;
 }
 /**
  * UpdateFormRequest patches a form; nil fields are left as they are.
@@ -6354,6 +7687,8 @@ export interface UpdateFormRequest {
   schema?: any;
   status?: FormStatus;
   submit_policy?: FormSubmitPolicy;
+  notify_on_submission?: boolean;
+  weekly_digest?: boolean;
 }
 /**
  * SubmitFormRequest is one person's answers to a form. data is validated
@@ -6439,7 +7774,9 @@ export interface ChatTraceDTO {
   failed_steps: number /* int */;
 }
 /**
- * InstanceDTO is the API representation of a cloud instance.
+ * InstanceDTO is the API representation of a cloud instance. It has no
+ * launch_configuration and no envs: the boot script carries the engine's
+ * enrollment token (models.ToInstanceDTO).
  */
 export interface InstanceDTO extends BaseModelDTO, PermissionModelDTO {
   cloud: InstanceCloudProvider;
@@ -6462,11 +7799,9 @@ export interface InstanceDTO extends BaseModelDTO, PermissionModelDTO {
   volume_ids?: string[];
   tags?: string[];
   configuration?: any;
-  launch_configuration?: any;
   auto_delete?: any;
   alert?: any;
   volume_mount?: any;
-  envs?: any;
 }
 /**
  * InstanceTypeDTO is the API representation of a cloud instance type.
@@ -6577,6 +7912,19 @@ export interface InterruptDTO extends BaseModelDTO, PermissionModelDTO {
   resolved_data?: any;
   expires_at?: string /* RFC3339 */;
   meta?: any;
+  /**
+   * Origin is the sub-agent that asked, on an interrupt a sub-agent's run
+   * raised. Shown on an ancestor chat (its pending_interrupts), ChatID
+   * is the sub-agent's chat, not the one read.
+   */
+  origin?: InterruptOrigin;
+  /**
+   * Hold is what it does to the run of the chat it is read on while
+   * pending: "run" and that run waits for the answer, "none" and the run
+   * keeps working beside it. Empty on one raised before holds were
+   * stored.
+   */
+  hold?: InterruptHold;
 }
 /**
  * InvoiceDTO is the API response for invoices
@@ -6593,6 +7941,115 @@ export interface InvoiceDTO extends BaseModelDTO, PermissionModelDTO {
   tax_mode: TaxMode;
   pdf_path?: string;
   original_invoice_id?: string;
+  /**
+   * Postpaid. A receipt has kind "receipt" and payment_status "".
+   */
+  kind: InvoiceKind;
+  payment_status: InvoicePaymentStatus;
+  due_date?: string /* RFC3339 */;
+  amount_paid: number /* int64 */; // Cents received, tax included
+  amount_credited: number /* int64 */; // Cents a top-up's credit notes set against it, tax included
+  paid_at?: string /* RFC3339 */;
+  amount_due: number /* int64 */; // total_amount - amount_paid - amount_credited while open, else 0
+  overdue: boolean; // open and past due_date
+}
+/**
+ * InvoicePreviewDTO is what a usage invoice for a payer would be for
+ * (GET /admin/invoices/preview). Amounts in cents.
+ */
+export interface InvoicePreviewDTO {
+  owed: number /* int64 */; // max(0, -(balance + open_holds))
+  open_holds: number /* int64 */; // reserved by holds not yet settled or released
+  open_receivable: number /* int64 */; // credit still unpaid on the payer's open invoices
+  due: number /* int64 */; // owed - open_receivable: what a usage invoice would be for
+  currency: string;
+  /**
+   * InvoiceDetailsComplete is false when the payer has no company name and
+   * address: no invoice can be issued; what is due can be charged to the
+   * saved card instead (POST /admin/invoices/charge-due).
+   */
+  invoice_details_complete: boolean;
+  has_payment_method: boolean; // the payer has a saved card
+}
+/**
+ * AdminInvoiceCreateRequest issues a usage or prepaid invoice (POST /admin/invoices).
+ */
+export interface AdminInvoiceCreateRequest {
+  team_id: string;
+  kind: InvoiceKind; // "usage" or "prepaid"
+  amount?: number /* int64 */; // Cents of credit; required for prepaid, ignored for usage invoice
+  /**
+   * DueDays is the days from issue to the due date (default 14).
+   */
+  due_days?: number /* int */;
+  memo?: string;
+  charge_saved_card?: boolean; // charge the payer's saved card at once
+  send_email?: boolean; // email the invoice with its pay link
+}
+/**
+ * AdminChargeDueRequest charges what a team's payer is due to its saved
+ * card, with no invoice (POST /admin/invoices/charge-due).
+ */
+export interface AdminChargeDueRequest {
+  team_id: string;
+}
+/**
+ * AdminChargeDueResponse is the charge AdminChargeDueRequest made, in cents.
+ */
+export interface AdminChargeDueResponse {
+  credit: number /* int64 */;
+  tax: number /* int64 */;
+  total: number /* int64 */;
+  payment_intent_id: string;
+  payment_record_id?: string;
+}
+/**
+ * PaymentDuePreview is what the payment-due run would do now, without
+ * sending (GET /admin/billing/payment-due). Enabled is the
+ * billing.payment_due.enabled setting.
+ */
+export interface PaymentDuePreview {
+  enabled: boolean;
+  payers: PaymentDueRow[];
+}
+/**
+ * PaymentDueRow is one prepaid payer below zero. Balance is in microcents,
+ * Due in cents (computeDue: what it owes, less its open invoices). Sent is
+ * how many emails of its current stretch below zero went out (0-4);
+ * NextStep the email the run sends next (1 the first, 2-4 the reminders,
+ * 0 none left) and NextAt when. SendNow: the run would send it now. Skip
+ * says why it would not: below_minimum, suspended, manual_hold, done
+ * (all four sent), not_yet. NegativeSince is when the run first saw the
+ * balance below zero, now for a payer it has not seen yet.
+ */
+export interface PaymentDueRow {
+  team_id: string;
+  billing_id: string;
+  status: string;
+  balance: number /* int64 */;
+  due: number /* int64 */;
+  has_card: boolean;
+  negative_since: string /* RFC3339 */;
+  sent: number /* int */;
+  next_step: number /* int */;
+  next_at?: string /* RFC3339 */;
+  send_now: boolean;
+  skip?: string;
+}
+/**
+ * AdminInvoiceMarkPaidRequest records money received outside Stripe toward
+ * an invoice (POST /admin/invoices/{id}/mark-paid).
+ */
+export interface AdminInvoiceMarkPaidRequest {
+  amount: number /* int64 */; // Cents received, tax included; at most the amount due
+  type: PaymentRecordType; // "manual" or "bank_transfer"
+  notes?: string;
+}
+/**
+ * InvoicePayResponse is the checkout a customer pays an invoice through (POST /invoices/{id}/pay).
+ */
+export interface InvoicePayResponse {
+  url: string;
 }
 /**
  * KnowledgeFile represents a file in a knowledge entry
@@ -6663,7 +8120,7 @@ export interface KnowledgeVersionDTO extends BaseModelDTO {
   scope?: string[]; // environment signals for project scoping
   metadata?: { [key: string]: string};
   origin?: string; // extraction provenance, e.g. "claude-code:853f9a75-..."
-  generated_by?: string; // OKF actor: "claude-code/opus-4-6", "human:ok@inference.sh"
+  generated_by?: string; // OKF actor: "claude-code/opus-4-6", "human:jane@example.com"
   source_url?: string;
   mutation_type?: string;
   version_notes?: string;
@@ -7646,6 +9103,10 @@ export interface PaymentRecordDTO extends BaseModelDTO, PermissionModelDTO {
    */
   invoice?: InvoiceDTO;
   invoices?: InvoiceDTO[];
+  /**
+   * PaidInvoiceID is the usage or prepaid invoice this payment pays, if any.
+   */
+  invoice_id?: string;
 }
 /**
  * TaxBreakdownItem represents a single tax component
@@ -8402,6 +9863,12 @@ export interface KnowledgeCreateRequest {
    * Version content (inline — creates first version)
    */
   version?: KnowledgeVersionInput;
+  /**
+   * CreateOnly refuses a name already taken in the namespace: the request
+   * answers 409 name_conflict and the existing entry is left as it is.
+   * Without it, a taken name gets a new version of that entry.
+   */
+  create_only?: boolean;
 }
 /**
  * KnowledgeVersionInput is the input shape for creating/updating a knowledge version.
@@ -8469,6 +9936,29 @@ export interface OAuthAuthorizeInfoResponse {
   step_up_required: boolean;
   step_up_action?: StepUpAction;
   step_up_target?: string;
+  /**
+   * AlreadyGranted is the part of Scopes the caller already granted this
+   * client, for this team, with a grant that is still live: the consent
+   * page shows those as already granted and the rest as new. Empty for a
+   * client with no live grant.
+   */
+  already_granted?: Scope[];
+  /**
+   * AllWorkspaces: the client is one of the platform's own apps whose
+   * token may act in every workspace the person belongs to, picked per
+   * request (X-Team-ID). The workspace picked on the consent page is the
+   * one it starts in. The consent page says so.
+   */
+  all_workspaces?: boolean;
+  /**
+   * AppAttested: this browser holds an authorize request for this client,
+   * redirect_uri, code_challenge and scope (all four query parameters)
+   * that the app proved with App Attest at GET /oauth/authorize. The
+   * consent page approves it without asking: its form posts the request
+   * as it came (the scope query parameter, the workspace it named) and
+   * the approval takes no step-up. Absent for any other request.
+   */
+  app_attested?: boolean;
 }
 /**
  * OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -8600,7 +10090,12 @@ export interface SuggestResult {
 /**
  * RequirementType identifies the kind of missing requirement.
  */
-export type RequirementType = "secret" | "credential" | "scope" | "variable";
+export type RequirementType =
+  | "secret"
+  | "credential"
+  | "scope"
+  | "variable"
+  | "not_granted";
 /**
  * Requirement error types
  */
@@ -8619,10 +10114,16 @@ export const RequirementTypeScope: RequirementType = "scope";
  */
 export const RequirementTypeVariable: RequirementType = "variable";
 /**
+ * RequirementTypeNotGranted: asked with a sandbox's own token, the
+ * sandbox's owner has the login but has not added it to this sandbox
+ * (its egress grants). The box asks for it (SetupActionRequestGrant).
+ */
+export const RequirementTypeNotGranted: RequirementType = "not_granted";
+/**
  * RequirementError represents a single missing requirement with actionable info
  */
 export interface RequirementError {
-  type: RequirementType; // "secret" | "credential" | "scope"
+  type: RequirementType; // "secret" | "credential" | "scope" | "variable" | "not_granted"
   key: string; // The requirement key that's missing
   message: string; // Human-readable error message
   action?: SetupAction;
@@ -8630,7 +10131,13 @@ export interface RequirementError {
 /**
  * SetupActionType identifies the kind of action needed to resolve a requirement.
  */
-export type SetupActionType = "add_secret" | "connect" | "add_scopes" | "add_variable";
+export type SetupActionType =
+  | "add_secret"
+  | "connect"
+  | "add_scopes"
+  | "add_variable"
+  | "request_grant"
+  | "upgrade_plan";
 export const SetupActionAddSecret: SetupActionType = "add_secret";
 export const SetupActionConnect: SetupActionType = "connect";
 export const SetupActionAddScopes: SetupActionType = "add_scopes";
@@ -8639,6 +10146,18 @@ export const SetupActionAddScopes: SetupActionType = "add_scopes";
  * (PUT /variables/{key}).
  */
 export const SetupActionAddVariable: SetupActionType = "add_variable";
+/**
+ * SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+ * login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+ * sandbox credentials request <provider>).
+ */
+export const SetupActionRequestGrant: SetupActionType = "request_grant";
+/**
+ * SetupActionUpgradePlan: the requirement is met on a higher plan
+ * (Resource names the plan feature, e.g. feature:byok). The web app
+ * opens its upgrade dialog for Resource.
+ */
+export const SetupActionUpgradePlan: SetupActionType = "upgrade_plan";
 /**
  * SetupAction provides actionable info for resolving a missing requirement
  */
@@ -8659,10 +10178,19 @@ export interface SetupAction {
    */
   provider_website?: string;
   /**
-   * Instructions tell a person how to get what the provider's scheme
+   * Resource is the plan feature an upgrade_plan action unlocks.
+   */
+  resource?: EntitlementResource;
+  /**
+   * Instructions tell a person how to get what the provider
    * asks for (markdown, links allowed).
    */
   instructions?: string;
+  /**
+   * Or is another way to meet the requirement: an add_secret pasting
+   * the provider's key method instead of a connect (Slack's bot token).
+   */
+  or?: SetupAction;
 }
 /**
  * Capability represents a credential capability that can be requested by apps
@@ -8816,6 +10344,13 @@ export interface WsSandboxStopPayload {
   sandbox_id: string;
   generation: number /* int64 */; // 0 stops whatever generation runs (orphan sweep)
   grace_seconds: number /* int */;
+  /**
+   * DiscardDisk: the stop deletes the box's disk instead of keeping it
+   * (a sandbox that does not keep its disk, KeepDisk false). An engine
+   * that did says so on the stopped status (DiskDiscarded); one that
+   * predates it ignores it and keeps the disk.
+   */
+  discard_disk?: boolean;
 }
 /**
  * WsSandboxStatusPayload is sandbox_status, engine to API, sent on every
@@ -8831,6 +10366,19 @@ export interface WsSandboxStatusPayload {
    * Reason is why a failed box failed, when it is one the API acts on.
    */
   reason?: SandboxBoxReason;
+  /**
+   * DiskDiscarded, of a box that ended on a stop asked with DiscardDisk:
+   * the engine deleted its disk, so it keeps none of the sandbox. False
+   * when it kept the disk (it could not delete it, or predates it).
+   */
+  disk_discarded?: boolean;
+  /**
+   * Image is the box's image manifest (/etc/inference/sandbox.json, the
+   * image's own account of its OS, user, sudo and tools), sent with
+   * running. Absent from an engine that does not read it, or for an
+   * image without one.
+   */
+  image?: any;
 }
 /**
  * SandboxReport is one box in EngineTelemetry.Sandboxes: the whole set each
@@ -8892,6 +10440,24 @@ export interface StartSandboxRequest {
   upgrade_image?: boolean;
 }
 /**
+ * StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+ */
+export interface StopSandboxRequest {
+  /**
+   * Force stops the box now, killing the commands still running on it.
+   * Without it the sandbox takes no new commands and stops once those
+   * running end, or after a grace of 2 minutes with them still running
+   * (status_reason says which it waits for).
+   */
+  force?: boolean;
+  /**
+   * KeepDisk, when set, changes the sandbox's keep_disk as PATCH does,
+   * before the stop: true keeps the disk across this stop and later
+   * ones, false drops it (also when the sandbox is stopped already).
+   */
+  keep_disk?: boolean;
+}
+/**
  * CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
  * defaults.
  */
@@ -8933,6 +10499,13 @@ export interface CreateSandboxRequest {
    */
   from_snapshot_id?: string;
   /**
+   * KeepDisk keeps the disk across a stop: the engine keeps it for 7
+   * days after the stop, and the next start goes back to it. Unset
+   * (false): a stop drops the disk, and the next start begins on a new
+   * one from the image, with the same id and remote.
+   */
+  keep_disk?: boolean;
+  /**
    * APIScopes is the inference.sh access the box gets beyond running
    * its remote: reads, apps:execute, files:write and apps:write, cut to
    * what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -8951,6 +10524,11 @@ export interface UpdateSandboxRequest {
    * as activity.
    */
   idle_timeout_seconds?: number /* int */;
+  /**
+   * KeepDisk is as in CreateSandboxRequest. Set false on a stopped
+   * sandbox, the disk its engine keeps is dropped.
+   */
+  keep_disk?: boolean;
 }
 /**
  * SandboxCredentialMode is when a sandbox's login is given to its box.
@@ -8969,58 +10547,12 @@ export const SandboxCredentialAuto: SandboxCredentialMode = "auto";
  */
 export const SandboxCredentialAsk: SandboxCredentialMode = "ask";
 /**
- * SandboxCredential is a login a sandbox's box gets: a requirement by
- * provider, as an app declares one, and when it is given (Mode, auto when
- * unset). It reads and writes as the requirement's fields plus "mode", so
- * a plain requirement is an auto one.
+ * SandboxCredential is a login a sandbox's box gets: a credential
+ * requirement, as an app or an agent declares one, whose Mode says when
+ * it is given (auto when unset). The same type: a plain requirement is an
+ * auto one.
  */
-export interface SandboxCredential {
-  slug?: string;
-  capabilities?: string[];
-  description?: string;
-  optional?: boolean;
-  secrets?: string[];
-  scopes?: string[];
-  /**
-   * Provider describes the company the credential belongs to, for a
-   * catalog row that does not exist yet. Its slug defaults to the
-   * credential slug.
-   */
-  provider?: CompanySeed;
-  /**
-   * Auth is the credential's auth provider, for a slug no row defines yet.
-   */
-  auth?: AuthMethod;
-  /**
-   * The rest describe the platform api_key scheme a platform app's deploy
-   * catalogues for the slug: set on the scheme it creates, and filled into
-   * an existing one only where that is still empty (an admin's edit
-   * stands). Any other deploy ignores them.
-   * DisplayName is the scheme's name ("Claude Code"); at most
-   * MaxCredentialDisplayName characters.
-   */
-  display_name?: string;
-  /**
-   * ConnectionScope is who a connection belongs to: team (empty) or user.
-   */
-  connection_scope?: CredentialScope;
-  /**
-   * Instructions tell a person how to get the key (markdown, at most
-   * MaxAuthProviderInstructions characters).
-   */
-  instructions?: string;
-  /**
-   * DocsURL is the scheme's documentation link.
-   */
-  docs_url?: string;
-  /**
-   * ExpiresAfterDays is how long a saved key lasts: it counts as expired
-   * this many days after it is saved. 0 is never; at most
-   * MaxExpiresAfterDays.
-   */
-  expires_after_days?: number /* int */;
-  mode?: SandboxCredentialMode;
-}
+export type SandboxCredential = CredentialRequirement;
 /**
  * SandboxDTO is the API response for a sandbox.
  */
@@ -9063,6 +10595,11 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
   disk_kept: boolean;
   disk_kept_until?: string /* RFC3339 */;
   /**
+   * KeepDisk: a stop keeps the disk (DiskKept). False: a stop drops it,
+   * and the next start begins on a new disk from the image.
+   */
+  keep_disk: boolean;
+  /**
    * IdleTimeoutSeconds stops the running box this long after
    * LastActivityAt; 0 never does.
    */
@@ -9074,10 +10611,18 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
   last_activity_at?: string /* RFC3339 */;
   /**
    * APIScopes are what the box may do with our API beyond running its
-   * remote: copied when it was made (CreateSandboxRequest.APIScopes, or
-   * its agent's), for its whole life. Absent or empty: nothing beyond the remote.
+   * remote, now: for a sandbox a person made, what its create asked
+   * (CreateSandboxRequest.APIScopes); for an agent's, what its run's
+   * agent version declares, cut to what the run's starter holds. Absent
+   * or empty: nothing beyond the remote.
    */
   api_scopes?: Scope[];
+  /**
+   * ImageManifest is what its box's image says it is (OS, user, sudo,
+   * tools and versions, what it leaves out), as the engine read it from
+   * the image; absent until a box of it has run on an engine that sends it.
+   */
+  image_manifest?: any;
 }
 /**
  * SandboxFileKind is what a path on a sandbox is.
@@ -9115,14 +10660,19 @@ export interface SandboxFileExportRequest {
   path: string;
 }
 /**
- * SandboxFileTransferDTO answers an import or an export: the path on the
- * box, the platform file on the other side (its size is the file's), and,
- * for an export, a short-lived URL that downloads it.
+ * SandboxFileTransferDTO answers an import or an export as soon as it is
+ * started: the path on the box, the platform file on the other side (its
+ * size is the file's), for an export a short-lived URL that downloads it,
+ * and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+ * transfer is done when it has exited 0; any other end failed, with the
+ * reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+ * (an empty file's export), done already.
  */
 export interface SandboxFileTransferDTO {
   path: string;
   file?: FileDTO;
   download_url?: string;
+  run?: ExecRunDTO;
 }
 /**
  * SandboxRange is what a sandbox may ask for of one size: the default
@@ -9271,6 +10821,10 @@ export interface ForkSandboxRequest {
    * source's.
    */
   idle_timeout_seconds?: number /* int */;
+  /**
+   * KeepDisk is as in CreateSandboxRequest; unset takes the source's.
+   */
+  keep_disk?: boolean;
   /**
    * KeepSnapshot keeps the fork's snapshot as one of the workspace's
    * (listed, deleted by hand). Unset, it is deleted once every fork has
@@ -9775,10 +11329,35 @@ export interface BoundSecret {
    * the host's answer stands.
    */
   resend?: boolean;
+  /**
+   * H2: the value's provider is used over HTTP/2 (gRPC; the recipe's
+   * AuthMethod.Transport, BoundKey.H2). The gateway offers a sandbox h2
+   * only at the hosts of such a binding, and HTTP/1.1 alone at every
+   * other bound host. Sent with the binding, pending or not: the
+   * gateway decides at the sandbox's TLS hello, before any value is
+   * fetched. Only an engine reporting EngineCapabilityEgressH2 gets a
+   * task with such a key; any other engine ignores the field.
+   */
+  h2?: boolean;
+  /**
+   * Placeholder is what the sandbox holds for Name in place of the
+   * value: the API's for a managed sandbox's binding
+   * (sandboxplaceholder.For), the same at every start, lookup answer and
+   * egress_grant, and the one each remote_exec's Env and GET
+   * /sandboxes/{id}/env give. Sent only to an engine reporting
+   * EngineCapabilityEgressPlaceholders; empty for a task's, and the
+   * engine makes its own. A binding already in force keeps its own.
+   */
+  placeholder?: string;
 }
 /**
  * BoundForm is how a bound value goes on a request: in Header, as Scheme
- * says, or as the query parameter Query.
+ * says, or as the query parameter Query. A form naming neither writes no
+ * credential of its own (a key that travels in the body alone).
+ * Body and JWT are sent only to an engine reporting
+ * EngineCapabilityEgressForms (BoundSecret.NeedsForms,
+ * EngineCapabilities.Takes): any other engine is not sent the binding at
+ * all, never the value in another form.
  */
 export interface BoundForm {
   /**
@@ -9798,7 +11377,98 @@ export interface BoundForm {
    * takes it there.
    */
   query?: string;
+  /**
+   * Body: the value also replaces its placeholder in the body of a
+   * request to the binding's hosts (a key sent as a field of a JSON or
+   * form body). The gateway reads text bodies of at most 1 MiB for it
+   * and refuses one it cannot read whole. false: a body is content, and
+   * a placeholder in it leaves as it is.
+   */
+  body?: boolean;
+  /**
+   * JWT: the value is a signing key and never leaves the gateway. A
+   * token signed with it, as JWT says, goes wherever the value would:
+   * in the placeholder's place, and in Header as Scheme says.
+   */
+  jwt?: BoundJWT;
+  /**
+   * Sign: the value is a secret key and never leaves the gateway.
+   * Requests to the binding's hosts that the run's client signed with
+   * the placeholders of the pair are signed again with it, as Sign says.
+   * Sent only to an engine reporting the algorithm's capability
+   * (EngineCapabilityEgressSign).
+   */
+  sign?: BoundSign;
 }
+/**
+ * BoundSign is the request signature a binding's value is the secret key
+ * of (BoundForm.Sign): the name of the bound secret of the same run that
+ * holds the access key id, the region and service, and the signature as
+ * data, resolved from the credential's recipe (shared.AuthMethodSign): the
+ * gateway's algorithm by name and its parameters (shared.SignParams says
+ * what each does). The engine implements the algorithm and knows no
+ * vendor: a preset added here needs no engine release.
+ */
+export interface BoundSign {
+  algorithm: string;
+  access_key: string;
+  region?: string;
+  service?: string;
+  label?: string;
+  key_prefix?: string;
+  scope?: string[];
+  date_format?: string;
+  time_header?: string;
+  time_format?: string;
+  hash_header?: string;
+  unsigned_header?: string;
+  signed_headers?: string[];
+  header_values?: string;
+  uri?: string;
+  host?: string;
+  token_header?: string;
+}
+/**
+ * BoundJWT is the token a binding's value signs (BoundForm.JWT): a JWT
+ * with the header {"alg": Alg, "typ": "JWT"} and the claims iss (Issuer),
+ * exp (now + TTL), nbf (now - NotBefore, when set) and Claims. The
+ * gateway signs one per binding and sends it until shortly before it
+ * expires.
+ */
+export interface BoundJWT {
+  /**
+   * Alg is the signature. BoundJWTHS256 is the only one: another joins
+   * with a capability of its own, so no engine is asked for one it does
+   * not make.
+   */
+  alg: BoundJWTAlg;
+  /**
+   * Issuer is the iss claim: a value of the binding's credential
+   * (Kling's access key), filled when the binding gets its value.
+   */
+  iss?: string;
+  /**
+   * TTL is the token's lifetime in seconds: exp is now + TTL.
+   */
+  ttl: number /* int */;
+  /**
+   * NotBefore is how many seconds before now nbf is set, for a host
+   * whose clock runs behind; 0 writes no nbf.
+   */
+  nbf?: number /* int */;
+  /**
+   * Claims are claims added as they are; iss, exp and nbf win.
+   */
+  claims?: { [key: string]: string};
+}
+/**
+ * BoundJWTAlg is a token's signature (BoundJWT.Alg).
+ */
+export type BoundJWTAlg = "HS256";
+/**
+ * BoundJWTHS256 is HMAC-SHA256 keyed by the binding's value.
+ */
+export const BoundJWTHS256: BoundJWTAlg = "HS256";
 /**
  * BoundScheme is how a value is written in its header (BoundForm.Scheme).
  */
@@ -9814,6 +11484,7 @@ export type EgressTrigger =
   | "renew"
   | "lookup"
   | "fetch"
+  | "not_swapped"
   | "placeholder"
   | "marker"
   | "no_auth";
@@ -9834,6 +11505,14 @@ export const EgressTriggerLookup: EgressTrigger = "lookup";
  * egress_decide engines.
  */
 export const EgressTriggerFetch: EgressTrigger = "fetch";
+/**
+ * EgressTriggerNotSwapped is no ask: the engine's gateway reports that
+ * a request to Host left with binding Name's placeholder (or the
+ * marker) not swapped for its value, or was refused, for a reason only
+ * the gateway knows (NotSwapped). The API writes its egress.not_swapped
+ * audit line and decides nothing from it.
+ */
+export const EgressTriggerNotSwapped: EgressTrigger = "not_swapped";
 /**
  * EgressTriggerPlaceholder: a request carrying binding Name's
  * placeholder.
@@ -9875,6 +11554,84 @@ export const EgressObservedNoCredential: EgressObserved = "no_credential";
  * request the gateway sent for binding Name.
  */
 export const EgressObservedHostRejected: EgressObserved = "host_rejected";
+/**
+ * EgressNotSwappedReason is why a request's credential placeholder (or the
+ * marker) was not swapped for its value: the reason of the API's
+ * egress.not_swapped audit line, one line per decision. The closed set is
+ * here; the API decides the reasons it answers with, the engine's gateway
+ * reports the ones only it sees (EngineReported).
+ */
+export type EgressNotSwappedReason =
+  | "pending"
+  | "declined"
+  | "revoked"
+  | "blocked"
+  | "unattended"
+  | "login_gone"
+  | "no_login"
+  | "not_granted"
+  | "host_not_bound"
+  | "no_binding"
+  | "unavailable";
+/**
+ * EgressNotSwappedPending: a person was asked and nobody answered
+ * before the request's hold ended, so it went without the value.
+ * Reported by the engine, whose hold it is; the API answers it itself
+ * only to an engine that holds by its own clock.
+ */
+export const EgressNotSwappedPending: EgressNotSwappedReason = "pending";
+/**
+ * EgressNotSwappedDeclined: the person asked, or the owner's approver,
+ * declined it.
+ */
+export const EgressNotSwappedDeclined: EgressNotSwappedReason = "declined";
+/**
+ * EgressNotSwappedRevoked: the owner revoked the scope's grant.
+ */
+export const EgressNotSwappedRevoked: EgressNotSwappedReason = "revoked";
+/**
+ * EgressNotSwappedBlocked: the owner's rules deny it (a SecretSend
+ * deny, a rule that changed), or it is a platform key toward a host it
+ * is never sent to, never asked about.
+ */
+export const EgressNotSwappedBlocked: EgressNotSwappedReason = "blocked";
+/**
+ * EgressNotSwappedUnattended: a person would be asked and nobody can
+ * be (an unattended run).
+ */
+export const EgressNotSwappedUnattended: EgressNotSwappedReason = "unattended";
+/**
+ * EgressNotSwappedLoginGone: the login that gave it is gone (deleted,
+ * disconnected, no longer the owner's, expired, short of its scopes).
+ */
+export const EgressNotSwappedLoginGone: EgressNotSwappedReason = "login_gone";
+/**
+ * EgressNotSwappedNoLogin: the owner has no login of the provider.
+ */
+export const EgressNotSwappedNoLogin: EgressNotSwappedReason = "no_login";
+/**
+ * EgressNotSwappedNotGranted: the scope neither has nor may be given
+ * the login (no grant, no declaration, no offer).
+ */
+export const EgressNotSwappedNotGranted: EgressNotSwappedReason = "not_granted";
+/**
+ * EgressNotSwappedHostNotBound: the value is not bound for this host
+ * (the login's or the secret's hosts, a port no send goes to; on the
+ * engine, another host's placeholder or one bound over TLS only on
+ * plain HTTP).
+ */
+export const EgressNotSwappedHostNotBound: EgressNotSwappedReason = "host_not_bound";
+/**
+ * EgressNotSwappedNoBinding: nothing binds the name at the host (on
+ * the engine, a placeholder or marker no binding of the sandbox owns).
+ */
+export const EgressNotSwappedNoBinding: EgressNotSwappedReason = "no_binding";
+/**
+ * EgressNotSwappedUnavailable: the value could not be had: the API
+ * could not be asked or kept answering retry until the hold ended
+ * (engine), or the value read was empty (API).
+ */
+export const EgressNotSwappedUnavailable: EgressNotSwappedReason = "unavailable";
 /**
  * EgressStatus is the answer to a fetch (EgressResolveResponse.Status).
  */
@@ -9937,6 +11694,12 @@ export interface EgressResolveRequest {
    * Name is the binding the request matched, if any.
    */
   name?: string;
+  /**
+   * NotSwapped is, for EgressTriggerNotSwapped, why the gateway left
+   * binding Name's placeholder unswapped at Host (an engine-reported
+   * reason).
+   */
+  not_swapped?: EgressNotSwappedReason;
 }
 /**
  * EgressResolveResponse is the values asked for as dispatch sends
@@ -9963,7 +11726,10 @@ export interface EgressResolveResponse {
   /**
    * MaxHoldMs is, for pending_approval and retry, the longest the
    * request is held from its first ask; past it the gateway sends it
-   * without a login. Sent to egress_decide engines.
+   * without a login. For pending_approval it is what is left of the
+   * ask's hold window (which runs from the ask, not the request), 1 when
+   * the window is over: not held, sent now. Never 0 for those statuses.
+   * Sent to egress_decide engines.
    */
   max_hold_ms?: number /* int */;
   /**
@@ -10973,6 +12739,47 @@ export interface SystemInfo {
    * and from engines that predate it.
    */
   host_cpu?: HostCPU;
+  /**
+   * Sandbox is the OS sandbox a remote's daemon confines commands with
+   * (Landlock on Linux, Seatbelt on macOS), as it found it at startup;
+   * nil from engines and from daemons that predate it.
+   */
+  sandbox?: RemoteSandbox;
+}
+/**
+ * RemoteSandbox is what a remote's daemon can enforce of a run's file rules
+ * (WsRemoteExecStart.FileRules) in the kernel.
+ */
+export interface RemoteSandbox {
+  /**
+   * Mechanism is "landlock" (Linux), "seatbelt" (macOS) or "none".
+   */
+  mechanism: string;
+  /**
+   * Version is the mechanism's version when it has one: the Landlock ABI
+   * ("abi 6").
+   */
+  version?: string;
+  /**
+   * Available says commands with file rules run confined. When false,
+   * Reason says why, and they run unconfined unless Required.
+   */
+  available: boolean;
+  reason?: string;
+  /**
+   * Required is the owner's choice (belt remote start --require-sandbox):
+   * a run with file rules the daemon cannot enforce is refused.
+   */
+  required?: boolean;
+  /**
+   * MountNS says denied paths are covered in a mount view of the
+   * program's own (Linux, where unprivileged user namespaces are
+   * allowed): exact, and the folder holding one still takes new files.
+   * False with Landlock means Landlock alone, which leaves such a folder
+   * unable to take a new entry; NoMountNS says why.
+   */
+  mount_ns?: boolean;
+  no_mount_ns?: string;
 }
 /**
  * HostCPU is how a host runs its CPUs: the settings that make the same
@@ -11224,6 +13031,20 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
   egress?: TaskEgress;
   session_id?: string;
   session_timeout?: number /* int */;
+  /**
+   * AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+   */
+  affinity_owner?: string;
+  /**
+   * IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+   * dispatch.
+   */
+  isolation_key?: string;
+  /**
+   * WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+   * dispatch.
+   */
+  worker_image?: string;
 }
 /**
  * TaskDispatchPayload is the minimal task representation sent to engines for
@@ -11246,6 +13067,20 @@ export interface TaskDispatchPayload {
   session_id?: string;
   session_timeout?: number /* int */;
   /**
+   * AffinityOwner is AffinityKey.Owner.
+   */
+  affinity_owner?: string;
+  /**
+   * IsolationKey names the isolated world the engine gives this run: its
+   * own writable app dirs and caches, shared with no run of another key.
+   * Empty is the app's shared dirs. Set for a run of an app that runs its
+   * caller's code (AppSandbox.RunsUserCode), to an opaque keyed digest
+   * of the run's team and user (not AffinityOwner: a refreshed token
+   * keeps the same world); an engine that takes one advertises the
+   * "isolation_key" capability.
+   */
+  isolation_key?: string;
+  /**
    * Flattened fields the engine needs from App/AppVersion (avoids sending full nested DTOs).
    */
   app_name: string;
@@ -11253,6 +13088,13 @@ export interface TaskDispatchPayload {
   kernel: string;
   app_env?: { [key: string]: string};
   gpu_count: number /* int */;
+  /**
+   * WorkerImage is the image the task's worker runs in, pinned to its
+   * digest (the platform's images.worker_cpu or images.worker_gpu, by
+   * GPUCount). Empty is the engine's built-in default. A warm worker
+   * made of another image is not reused for the task.
+   */
+  worker_image?: string;
   /**
    * Sandbox is the app version's declared sandbox exceptions, which the
    * engine enforces. Always sent: the empty value is the hardened default
@@ -11413,6 +13255,13 @@ export interface TeamRelationDTO {
   username: string;
   avatar_url: string;
   setup_completed: boolean;
+}
+/**
+ * PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+ * order: it reorders, and pins or unpins in bulk.
+ */
+export interface PinsOrderRequest {
+  ids: string[];
 }
 /**
  * TeamInviteDTO is the public representation of an invite
@@ -11737,6 +13586,22 @@ export interface TriggerDTO extends BaseModelDTO, PermissionModelDTO, ProjectMod
    * with POST /triggers/{id}/webhook-secret.
    */
   has_webhook_secret: boolean;
+  /**
+   * ConsecutiveFailures counts the runs that failed since the last one
+   * that succeeded; FailingSince is when the first of them failed, and
+   * LastError what the latest said. A run its filters turned away
+   * changes none of them; one that succeeds clears them.
+   */
+  consecutive_failures: number /* int */;
+  failing_since?: string /* RFC3339 */;
+  last_error?: string;
+  /**
+   * PausedAt is when the platform switched the trigger off itself, and
+   * PauseReason why: enabled is false. Switching it back on (PATCH
+   * enabled true) clears both and the failure count.
+   */
+  paused_at?: string /* RFC3339 */;
+  pause_reason?: TriggerPauseReason;
 }
 /**
  * TriggerFireDTO for API responses — a single trigger execution record.
@@ -12213,6 +14078,13 @@ export interface VaultDTO extends BaseModelDTO, PermissionModelDTO {
   description?: string;
   is_default: boolean;
   /**
+   * Inherit is the highest ladder rung a run on this vault falls back to
+   * after the vault's own logins and secrets: "none" (its own only),
+   * "org" (then the org's), "platform" (then the org's, then the
+   * platform's paid keys).
+   */
+  inherit: string;
+  /**
    * Members of this vault, counted on list and get so callers do not have
    * to fetch both collections to render a summary.
    */
@@ -12303,6 +14175,41 @@ export interface ExportVoucherCodesResponse {
   codes: string[];
 }
 /**
+ * WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+ * an app signed in with OAuth (maku) gives its browser panel a web session
+ * from its access token.
+ */
+export interface WebHandoffRequest {
+  /**
+   * RedirectTo is where the panel lands once signed in: a path on the
+   * app, or a URL on it. Empty or refused: the app's home.
+   */
+  redirect_to?: string;
+}
+/**
+ * WebHandoffResponse is a handoff code and the app URL that redeems it.
+ * Open URL as it is in the panel: it carries the code in its fragment. The
+ * code is single use and lapses at ExpiresAt (a minute).
+ */
+export interface WebHandoffResponse {
+  code: string;
+  url: string;
+  expires_at: string /* RFC3339 */;
+}
+/**
+ * WebHandoffRedeemRequest redeems a handoff code (POST
+ * /auth/web-handoff/redeem, from the app's /auth/handoff page).
+ */
+export interface WebHandoffRedeemRequest {
+  code: string;
+}
+/**
+ * WebHandoffRedeemResponse is where the signed-in panel goes next.
+ */
+export interface WebHandoffRedeemResponse {
+  redirect_to: string;
+}
+/**
  * Widget is an A2UI surface stored on a ToolInvocation.
  * Alias of shared.A2UISurface so the type generation pipeline picks it up.
  */
@@ -12337,6 +14244,7 @@ export type WSEventType =
   | "egress_revoke"
   | "egress_revoke_ack"
   | "egress_answer"
+  | "egress_grant"
   | "worker_release"
   | "sandbox_drop_disk"
   | "sandbox_snapshot"
@@ -12351,6 +14259,7 @@ export type WSEventType =
   | "remote_exec_signal"
   | "remote_exec_output"
   | "remote_exec_exit"
+  | "remote_exec_ack"
   | "remote_terminal_open"
   | "remote_terminal_input"
   | "remote_terminal_resize"
@@ -12512,6 +14421,7 @@ export const WSEventSandboxStop: WSEventType = "sandbox_stop";
 export const WSEventEgressRevoke: WSEventType = "egress_revoke";
 export const WSEventEgressRevokeAck: WSEventType = "egress_revoke_ack";
 export const WSEventEgressAnswer: WSEventType = "egress_answer";
+export const WSEventEgressGrant: WSEventType = "egress_grant";
 /**
  * WSEventWorkerRelease is API → engine (WsWorkerReleasePayload): end a
  * sized app worker (INF-1159), evicted or idle past its keep time.
@@ -12738,6 +14648,11 @@ export const WSEventRemoteExecOutput: WSEventType = "remote_exec_output";
  */
 export const WSEventRemoteExecExit: WSEventType = "remote_exec_exit";
 /**
+ * Remote -> server: the answer to a start frame that asked for one
+ * (WsRemoteExecStart.Ack), before any of the run's output.
+ */
+export const WSEventRemoteExecAck: WSEventType = "remote_exec_ack";
+/**
  * Server -> remote: drive a PTY session.
  */
 export const WSEventRemoteTerminalOpen: WSEventType = "remote_terminal_open";
@@ -12860,8 +14775,9 @@ export interface WsRemoteHeartbeatPayload {
 /**
  * WsRemoteExecStart asks the remote to start a command as a durable exec run,
  * e.g. Command "bash", Args ["-c","ls"]. The command runs as the daemon's user
- * in Cwd, Env appended to the daemon's env. Output streams back as sequenced
- * WsRemoteExecOutput frames, not a captured blob.
+ * in Cwd, Env appended to the daemon's env, Stdin on its standard input.
+ * Output streams back as sequenced WsRemoteExecOutput frames, not a
+ * captured blob.
  */
 export interface WsRemoteExecStart {
   exec_run_id: string;
@@ -12869,8 +14785,53 @@ export interface WsRemoteExecStart {
   args?: string[];
   cwd?: string;
   env?: string[];
+  stdin?: string;
   pty?: boolean;
   timeout_ms?: number /* int */;
+  /**
+   * FileRules are the Workspace rules in force for this run on this
+   * remote, for the daemon to enforce in the kernel where the files are
+   * opened (Landlock, Seatbelt). A file operation (ExecFSCommand) carries
+   * them too, and runs in a confined process of its own when it does.
+   * Nil when no Workspace rule applies; a daemon that predates the field
+   * ignores it.
+   */
+  file_rules?: ExecFileRules;
+  /**
+   * Ack asks the daemon to answer the frame (WsRemoteExecAck) when it
+   * takes the run or turns it away as busy; the run is running only once
+   * it has. Set only for a daemon that answers (Remote.AcksExecStart); one
+   * that predates the field ignores it.
+   */
+  ack?: boolean;
+}
+/**
+ * WsRemoteExecAck answers a WsRemoteExecStart that asked (Ack): the daemon
+ * took the run, which now runs, or, Busy, took nothing because it is
+ * draining for an update, so the run waits for its slot again. A run the
+ * daemon refuses for good (execution disabled) ends with WsRemoteExecExit.
+ */
+export interface WsRemoteExecAck {
+  exec_run_id: string;
+  busy?: boolean;
+}
+/**
+ * ExecFileRules is the file access a run is confined to: everything is
+ * readable except Deny; writes are open, or, when Listed, only inside Write
+ * (and the machine's temporary folders). Entries are Workspace patterns as
+ * written (~/x/**, /abs/**, **\/name, name); the daemon resolves them.
+ */
+export interface ExecFileRules {
+  /**
+   * Listed says some layer lists folders for this remote; Write is then
+   * the listed folders the policy allows, possibly none.
+   */
+  listed?: boolean;
+  write?: string[];
+  /**
+   * Deny are the folders and files no read or write may reach.
+   */
+  deny?: string[];
 }
 /**
  * WsRemoteExecSignal asks the remote to terminate a running exec (cancel/kill).
@@ -12913,6 +14874,11 @@ export interface WsRemoteTerminalOpen {
   cwd?: string;
   cols?: number /* uint16 */;
   rows?: number /* uint16 */;
+  /**
+   * FileRules confine the shell and everything started from it, as
+   * WsRemoteExecStart.FileRules confine a run.
+   */
+  file_rules?: ExecFileRules;
 }
 /**
  * WsRemoteTerminalInput carries keystrokes toward a running PTY.
@@ -13127,6 +15093,13 @@ export interface WsRemoteSessionOpen {
    * than caller tools ignores them.
    */
   tools?: Tool[];
+  /**
+   * FileRules confine the harness and every tool it runs, as
+   * WsRemoteExecStart.FileRules confine a run, from the open on: a
+   * session already live keeps the rules it opened with. The harness's
+   * own folders (~/.claude, ~/.codex) stay writable under a listing.
+   */
+  file_rules?: ExecFileRules;
 }
 /**
  * WsRemoteSessionPrompt sends a user message into a chat's session. RunID is
@@ -13643,6 +15616,39 @@ export interface A2UISurface {
   dataModel?: any;
 }
 /**
+ * AgentJobKind is what a background job wraps: the run it started and no
+ * longer waits on.
+ */
+export type AgentJobKind = "agent" | "app" | "exec";
+/**
+ * AgentJobKindAgent is a sub-agent: the job's resource is its sub-chat.
+ */
+export const AgentJobKindAgent: AgentJobKind = "agent";
+/**
+ * AgentJobKindApp is an app run: the job's resource is its task.
+ */
+export const AgentJobKindApp: AgentJobKind = "app";
+/**
+ * AgentJobKindExec is a command on a remote: the job's resource is its
+ * exec run.
+ */
+export const AgentJobKindExec: AgentJobKind = "exec";
+/**
+ * AgentJobStatus is where a background job stands. A job starts running and
+ * ends once, in one of the other four.
+ */
+export type AgentJobStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+export const AgentJobStatusRunning: AgentJobStatus = "running";
+export const AgentJobStatusCompleted: AgentJobStatus = "completed";
+export const AgentJobStatusFailed: AgentJobStatus = "failed";
+export const AgentJobStatusCancelled: AgentJobStatus = "cancelled";
+export const AgentJobStatusTimedOut: AgentJobStatus = "timed_out";
+/**
  * DeadRunReason is why an ended agent run counts as dead: what happened.
  * Who caused it (DeadRunSource) follows from it (ClassifyDeadRun); it is
  * never set on its own.
@@ -13783,7 +15789,7 @@ export const GPUTypeApple: GPUType = "apple";
 /**
  * AuthMethodKind is how a provider authenticates: the kinds of an OpenAPI
  * Security Scheme Object (oauth2, apiKey, http), named the same so a
- * vendor's spec maps onto a scheme without translation.
+ * vendor's spec maps onto a method without translation.
  */
 export type AuthMethodKind = "oauth2" | "api_key" | "http" | "oauth2_authorization_code";
 /**
@@ -13807,7 +15813,7 @@ export const AuthMethodHTTP: AuthMethodKind = "http";
  */
 export const AuthMethodOAuth2AuthorizationCode = AuthMethodOAuth2;
 /**
- * AuthMethodFlow is the OAuth 2.0 grant an oauth2 scheme uses.
+ * AuthMethodFlow is the OAuth 2.0 grant an oauth2 method uses.
  */
 export type AuthMethodFlow = "authorization_code" | "client_credentials";
 /**
@@ -13822,20 +15828,30 @@ export const AuthMethodFlowAuthorizationCode: AuthMethodFlow = "authorization_co
  */
 export const AuthMethodFlowClientCredentials: AuthMethodFlow = "client_credentials";
 /**
- * AuthMethodAPIKeyIn is where an api_key scheme's key travels.
+ * AuthMethodAPIKeyIn is where an api_key method's key travels.
  */
 export type AuthMethodAPIKeyIn = "header" | "query";
 export const AuthMethodAPIKeyInHeader: AuthMethodAPIKeyIn = "header";
 export const AuthMethodAPIKeyInQuery: AuthMethodAPIKeyIn = "query";
 /**
- * AuthMethodHTTPScheme is the Authorization scheme of an http scheme.
+ * AuthMethodTransport is the protocol a provider's API is spoken in, when
+ * it matters to where a run may go (AuthMethod.Transport).
+ */
+export type AuthMethodTransport = "h2";
+/**
+ * AuthMethodTransportH2 is HTTP/2: gRPC, or an API that takes nothing
+ * else.
+ */
+export const AuthMethodTransportH2: AuthMethodTransport = "h2";
+/**
+ * AuthMethodHTTPScheme is the Authorization scheme of an http method.
  */
 export type AuthMethodHTTPScheme = "bearer" | "basic";
 export const AuthMethodHTTPBearer: AuthMethodHTTPScheme = "bearer";
 export const AuthMethodHTTPBasic: AuthMethodHTTPScheme = "basic";
 /**
  * SecretField is one value a person pastes to connect an api_key or http
- * scheme: its vault key and how the form asks for it. Several fields make
+ * method: its vault key and how the form asks for it. Several fields make
  * a multi-secret provider (Kling's access and secret key).
  */
 export interface SecretField {
@@ -13845,11 +15861,112 @@ export interface SecretField {
   sensitive?: boolean;
   optional?: boolean;
   /**
+   * Plain marks a value that is not a secret (a bucket, a project id),
+   * written by the provider's recipe or row: the one way a field reaches
+   * a run as plain configuration (authmethods.RowSettings). A field not
+   * marked is a secret, whatever its name; Sensitive and Plain together
+   * are refused.
+   */
+  plain?: boolean;
+  /**
    * Pattern, when set, is a regular expression (RE2) a saved value must
    * match, so a pasted login link or the wrong key is refused on save
    * instead of failing the first run ("^sk-ant-oat01-").
    */
   pattern?: string;
+}
+/**
+ * AuthMethodSign is one key pair a method signs requests with
+ * (AuthMethod.Sign), and how: which of the method's fields is the access
+ * key id (sent in the clear, in the request's Authorization) and which
+ * the secret key, the hosts the pair signs toward, and the signature
+ * itself as data. Preset names a vendor's parameter set (SignPresets); a
+ * parameter written out overrides the preset's, and with no preset the
+ * recipe writes them all. The engines' egress gateway implements the
+ * algorithm; the vendor is these parameters.
+ */
+export interface AuthMethodSign {
+  /**
+   * Preset is a built-in parameter set: "volc-v4" (Volcengine, BytePlus)
+   * or "tc3" (Tencent Cloud). Empty: the parameters below say it all.
+   */
+  preset?: string;
+  /**
+   * KeyID and Secret are the keys of the two fields: the access key id
+   * and the secret key.
+   */
+  key_id: string;
+  secret: string;
+  /**
+   * Region and Service fill the scope's {region} and {service} terms, as
+   * the vendor names them for Hosts ("ap-southeast-1", "ark"). Each is
+   * required when the scope has its term and refused when it does not.
+   */
+  region?: string;
+  service?: string;
+  /**
+   * Hosts are the hosts this pair signs toward, each exact; empty is
+   * the method's Hosts. One of the two is required.
+   */
+  hosts?: string[];
+  /**
+   * The parameters (SignParams says what each does). The four that may
+   * be empty on purpose are pointers: "" overrides a preset's value,
+   * absent keeps it.
+   */
+  algorithm?: string;
+  label?: string;
+  key_prefix?: string;
+  scope?: string[];
+  date_format?: string;
+  time_header?: string;
+  time_format?: string;
+  hash_header?: string;
+  unsigned_header?: string;
+  signed_headers?: string[];
+  header_values?: string;
+  uri?: string;
+  host?: string;
+  token_header?: string;
+}
+/**
+ * AuthMethodJWTAlg is a token's signature (AuthMethodJWT.Alg).
+ */
+export type AuthMethodJWTAlg = "HS256";
+/**
+ * AuthMethodJWTHS256 is HMAC-SHA256 keyed by the signing field's value.
+ */
+export const AuthMethodJWTHS256: AuthMethodJWTAlg = "HS256";
+/**
+ * AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
+ * JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
+ * (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
+ * when set) and Claims, signed with Secret's value.
+ */
+export interface AuthMethodJWT {
+  /**
+   * Key is the name a run presents as its bearer: the one placeholder it
+   * holds. A login holding a value under Key itself sends that value
+   * instead (a static API key); it need not be one of Fields.
+   */
+  key: string;
+  alg: AuthMethodJWTAlg;
+  /**
+   * Secret is the field whose value signs; Issuer the field whose value
+   * is the iss claim, "" for none. Neither is ever given to a run.
+   */
+  secret: string;
+  issuer?: string;
+  /**
+   * TTL is the token's lifetime in seconds, at most a day; NotBefore is
+   * how many seconds before now nbf is set, 0 for no nbf.
+   */
+  ttl: number /* int */;
+  nbf?: number /* int */;
+  /**
+   * Claims are claims added as they are; iss, exp and nbf win.
+   */
+  claims?: { [key: string]: string};
 }
 /**
  * AuthMethodClientAuth is how client_id/client_secret reach the token
@@ -13915,6 +16032,46 @@ export interface AuthMethodRevoke {
   client_auth?: boolean;
 }
 /**
+ * AuthMethodKeyCheck is a call that asks the provider whether a pasted key
+ * works and whose it is (Slack's auth.test). The method's first required
+ * field goes on it as the method sends it (In, ParamName, ValuePrefix),
+ * to a URL on one of the method's Hosts. A 4xx answer refuses the key, as
+ * does OK not rendering "true"; a 5xx or no answer is the provider's
+ * failure, not the key's. Templates read the JSON answer as
+ * {{response.*}} and its headers, lower-cased, as {{headers.*}}.
+ */
+export interface AuthMethodKeyCheck {
+  url: string;
+  /**
+   * Method is GET or POST; default GET.
+   */
+  method?: string;
+  /**
+   * OK must render "true" for a key to be accepted, for a provider that
+   * refuses with a 200 ("{{response.ok}}"). Empty: any 2xx accepts it.
+   */
+  ok?: string;
+  /**
+   * Error is the provider's reason for a refusal ("{{response.error}}").
+   */
+  error?: string;
+  /**
+   * Name is the account the key acts as, shown on its login.
+   */
+  name?: string;
+  /**
+   * BotScopes are the scopes granted to a key that is a bot's, comma or
+   * space separated ("{{headers.x-oauth-scopes}}"): its login holds them
+   * as a sign-in that installs the bot does (BotScopePrefix).
+   */
+  bot_scopes?: string;
+  /**
+   * Metadata is what the login stores about the account, by key, as an
+   * oauth2 method's Metadata.
+   */
+  metadata?: { [key: string]: string};
+}
+/**
  * AuthMethodAppKey is one key of the OAuth app a login goes through. The
  * client id and secret are implied (PREFIX_CLIENT_ID, PREFIX_CLIENT_SECRET);
  * listing them only overrides their label and placeholder. Other keys
@@ -13937,13 +16094,22 @@ export interface AuthMethodAppKey {
    * Optional is implied for every name but client_id and client_secret.
    */
   optional?: boolean;
+  /**
+   * Token marks a key that is a token of its own, sent as
+   * Authorization: Bearer to the method's hosts (Slack's bot token): a
+   * run given it holds a placeholder, bound to Hosts like the login's
+   * access token. A key that never travels (a signing secret) is not one.
+   */
+  token?: boolean;
 }
 /**
  * AuthMethodLookup is a call made after the token exchange, with the new
- * access token as bearer; its decoded response becomes a document root of
- * its name for the identity, metadata and later lookups ({user.email},
- * {resources.0.id}). userinfo_url is shorthand for the lookup named user.
- * URL, body and headers are templates.
+ * access token where Token says; its decoded response becomes a document
+ * root of its name for the identity, metadata and later lookups
+ * ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+ * lookup named user. URL, body and headers are templates that never read
+ * the token: code puts it on the call as Token says, and sends the call
+ * only to a host the method's token is sent to.
  */
 export interface AuthMethodLookup {
   name: string;
@@ -13956,6 +16122,63 @@ export interface AuthMethodLookup {
   body?: string;
   content_type?: string;
   headers?: { [key: string]: string};
+  /**
+   * Token is how the call carries the access token. Empty = bearer.
+   */
+  token?: AuthMethodLookupToken;
+}
+/**
+ * AuthMethodLookupToken is how a lookup's call carries the access token.
+ */
+export type AuthMethodLookupToken = "bearer" | "bare" | "oauth" | "path";
+export const AuthMethodLookupTokenBearer: AuthMethodLookupToken = "bearer";
+export const AuthMethodLookupTokenBare: AuthMethodLookupToken = "bare";
+export const AuthMethodLookupTokenOAuth: AuthMethodLookupToken = "oauth";
+/**
+ * AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+ * path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+ */
+export const AuthMethodLookupTokenPath: AuthMethodLookupToken = "path";
+/**
+ * AuthMethodBot is the provider's bot user, installed by the sign-in into
+ * the workspace the person signs in to (Slack's bot scopes on the same
+ * authorize as the user's). The token it yields is that workspace's bot,
+ * the login's own: stored with the login (its bot_token secret), never the
+ * OAuth app's, and read in env as {{bot_token}}.
+ */
+export interface AuthMethodBot {
+  /**
+   * ScopeParam is the authorize param the bot's scopes travel in, apart
+   * from the login's (Slack: "scope", next to user_scope). Bot scopes are
+   * named with BotScopePrefix wherever scopes are (Scopes, a capability,
+   * a request) and sent here without it.
+   */
+  scope_param: string;
+  /**
+   * Scopes are the bot's scopes, each named with BotScopePrefix: what
+   * installing the bot asks for (a capability names them; a login made
+   * without them is asked for them when a run needs its bot). Not asked
+   * for by default: a first connect stays read-only.
+   */
+  scopes?: string[];
+  /**
+   * Token is the bot's token in the token exchange's document
+   * ({{token.bot.access_token}}); blank when the exchange installed no
+   * bot.
+   */
+  token: string;
+  /**
+   * GrantedScopes is the bot scopes the exchange granted, in the same
+   * document, comma or space separated; the login holds each with
+   * BotScopePrefix. Empty: the bot scopes asked for, once a token came.
+   */
+  granted_scopes?: string;
+  /**
+   * Hosts are the exact hosts the bot token is sent to: every env key
+   * reading {{bot_token}} is bound to them (authmethod.HostBinder), so a
+   * run behind the egress gateway holds a placeholder. Empty: env as is.
+   */
+  hosts?: string[];
 }
 /**
  * AuthMethodCapability is something an app can ask for from this provider,
@@ -13987,12 +16210,19 @@ export interface AuthMethodCapability {
  * 	                           is the userinfo lookup
  * 	expires_at, metadata.*, app.*   env only: the token's expiry (RFC 3339),
  * 	                           the stored metadata, the app's extra keys
+ * 	bot_token                  env only: the bot the login installed (Bot)
  * Array elements are indexed: {{resources.0.id}}. {{a|b}} takes the first
  * path present. A template none of whose placeholders resolve renders "":
  * omitted from env and metadata, blank as identifier or name.
  */
 export interface AuthMethod {
   kind: AuthMethodKind;
+  /**
+   * Instructions tell a person how to get what this method asks for
+   * (markdown). Set on a method beside another (Slack's bot token beside
+   * its sign-in): the provider's own instructions are the other's.
+   */
+  instructions?: string;
   /**
    * Flow is the oauth2 grant; empty means authorization_code.
    */
@@ -14010,21 +16240,65 @@ export interface AuthMethod {
   param_name?: string;
   value_prefix?: string;
   /**
+   * InBody says an api_key key also travels in the body of a request to
+   * Hosts (a field of a JSON or form body): the egress gateway replaces
+   * the key's placeholder there too, toward Hosts only. With no In, the
+   * key goes in the body alone. It needs Hosts; without them the key is
+   * an environment variable as before.
+   */
+  in_body?: boolean;
+  /**
+   * KeyCheck asks the provider about a pasted key before it is stored.
+   * None: the fields' patterns are the only check.
+   */
+  key_check?: AuthMethodKeyCheck;
+  /**
    * Scheme and BearerFormat describe an http kind's Authorization header.
    */
   scheme?: AuthMethodHTTPScheme;
   bearer_format?: string;
   /**
    * Hosts are the hosts the credential's value is sent to, each exact
-   * ("api.anthropic.com", "db.example.com:5432"): the key a person
-   * pastes, or an oauth2 scheme's access token. A scheme with hosts
+   * ("api.anthropic.com", "db.example.com:5432"), or, beginning with a
+   * dot, every host under a domain (".example.com": api.example.com and
+   * api.eu1.example.com, never example.com itself; the domain is never
+   * a top-level domain or a registry's suffix such as ".co.uk", and may
+   * be a company's shared domain such as ".googleapis.com", a broad
+   * destination; models.ValidHostSuffix): the key a person
+   * pastes, or an oauth2 method's access token. A method with hosts
    * binds its secrets: a run behind the egress gateway holds a
    * placeholder for each, and the gateway puts the value in only on the
    * way to these hosts (authmethod.HostBinder). Empty: the secrets are
-   * environment variables, as they were. A catalogued provider's hosts
-   * come from the catalog when the row names none.
+   * environment variables, as they were. Nothing but the row says them:
+   * a row gets its provider's seed hosts when it is created.
    */
   hosts?: string[];
+  /**
+   * Sign says the provider takes no key: each request is signed with a
+   * key pair of Fields (Volcengine and BytePlus, Tencent Cloud). Each
+   * entry binds one pair for signing and says how the signature is made
+   * (a preset, or its parameters): a run behind the egress gateway holds
+   * a placeholder for both halves, its client signs with them, and the
+   * gateway signs the request again with the real pair toward the
+   * entry's hosts only. The secret key is never an environment variable.
+   * api_key kind.
+   */
+  sign?: AuthMethodSign[];
+  /**
+   * JWT says the provider takes a short-lived token the client signs
+   * with a key of Fields (Kling): the egress gateway signs it, and a run
+   * holds one placeholder, JWT.Key's, which leaves as the token toward
+   * Hosts. The signing fields are never given to a run. api_key kind.
+   */
+  jwt?: AuthMethodJWT;
+  /**
+   * Transport says the provider's API is spoken over HTTP/2
+   * (AuthMethodTransportH2: gRPC), so a run given one of the method's
+   * bound secrets goes only to an engine whose egress gateway speaks it
+   * (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
+   * Hosts, as InBody does.
+   */
+  transport?: AuthMethodTransport;
   authorization_endpoint?: string;
   scopes?: string[]; // requested by default; a connect request may override (RequiredScopes stay)
   /**
@@ -14046,8 +16320,9 @@ export interface AuthMethod {
    */
   client_id_param?: string;
   /**
-   * ExtraAuthorizeParams are appended to the authorize URL verbatim
-   * (Google's access_type=offline). AddScopesParams override them when
+   * ExtraAuthorizeParams are appended to the authorize URL (Google's
+   * access_type=offline). Values are templates ({{application_id}} from
+   * the app's extra keys); one that renders blank is left out. AddScopesParams override them when
    * re-authorizing for more scopes (Google's include_granted_scopes).
    */
   extra_authorize_params?: { [key: string]: string};
@@ -14076,6 +16351,17 @@ export interface AuthMethod {
    */
   required_scopes?: string[];
   /**
+   * ScopeParams are authorize params sent when a scope is asked for, by
+   * that scope (Discord's bot: the permissions the bot gets in the server
+   * it is added to). They override ExtraAuthorizeParams.
+   */
+  scope_params?: { [key: string]: { [key: string]: string}};
+  /**
+   * Bot is the provider's bot user, installed into the signed-in
+   * workspace by the same authorize (Slack). Nil: none.
+   */
+  bot?: AuthMethodBot;
+  /**
    * IncrementalAddScopes: re-authorizing for more scopes asks only for
    * the new ones (plus RequiredScopes), and the provider returns a token
    * that also covers what the login already holds (Google, with
@@ -14099,7 +16385,7 @@ export interface AuthMethod {
   authorization_response_iss_parameter_supported?: boolean;
   /**
    * Callback is the name of the redirect URI the app was registered with
-   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+   * (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
    * whose clients are registered once for many slugs share one (an MCP
    * server's dynamically registered client and the Client ID Metadata
    * Document name the "mcp" callback); the flow's provider then comes
@@ -14122,6 +16408,22 @@ export interface AuthMethod {
   client_auth?: AuthMethodClientAuth; // empty = basic
   token_request?: AuthMethodTokenRequest; // empty = form
   /**
+   * TokenParams are fields added to a token request, by its grant_type,
+   * for a server that wants more than RFC 6749's (Basecamp's
+   * type=web_server on the code exchange, type=refresh on a refresh).
+   * Values are templates. Empty = none.
+   */
+  token_params?: { [key: string]: { [key: string]: string}};
+  /**
+   * ExchangeGrant is a grant the token a code buys is traded for at once,
+   * at the token endpoint, for a server whose sign-in hands out a token
+   * that lasts hours and no refresh token (Meta's fb_exchange_token: a
+   * 1-2 hour token for a 60-day one). Its fields are
+   * TokenParams[ExchangeGrant], which read the first answer as
+   * {{token.access_token}}. The login keeps the second token. Empty = none.
+   */
+  exchange_grant?: string;
+  /**
    * Headers go on every request to the provider (User-Agent for Reddit,
    * Notion-Version); values are templates ({{client_id}} for Twitch's
    * Client-Id).
@@ -14133,6 +16435,16 @@ export interface AuthMethod {
    */
   token_response_hook?: string;
   refresh?: AuthMethodRefresh;
+  /**
+   * RefreshNarrows says a refresh naming some of a login's scopes answers
+   * a token for those alone (RFC 6749 §6), and the refresh token stays
+   * good when used: a run that needs fewer scopes than its login holds is
+   * handed such a token (authmethod.Narrower). Google. Not Entra, whose
+   * token holds every scope consented for its resource whatever the
+   * refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+   * a refresh.
+   */
+  refresh_narrows?: boolean;
   revoke?: AuthMethodRevoke;
   /**
    * UserInfoURL is fetched with the new access token; the response is the
@@ -14283,6 +16595,14 @@ export const CreditGrantTypeSubscription: CreditGrantType = "subscription";
 export const CreditGrantTypeSurvey: CreditGrantType = "survey";
 export const CreditGrantTypeVoucher: CreditGrantType = "voucher";
 export const CreditGrantTypeBounty: CreditGrantType = "bounty";
+/**
+ * CreditFunding is whether a payment is behind a grant (paid) or it was given
+ * away (free), set once when the grant is written (GrantFunding). A label for
+ * the billing page and reports: no spend is gated or ordered by it.
+ */
+export type CreditFunding = "paid" | "free";
+export const CreditFundingPaid: CreditFunding = "paid";
+export const CreditFundingFree: CreditFunding = "free";
 export type VoucherType = "single_use" | "multi_use";
 export const VoucherTypeSingleUse: VoucherType = "single_use";
 export const VoucherTypeMultiUse: VoucherType = "multi_use";
@@ -14317,6 +16637,35 @@ export const InvoiceStatusDraft: InvoiceStatus = "draft";
 export const InvoiceStatusFinalized: InvoiceStatus = "finalized";
 export const InvoiceStatusCorrected: InvoiceStatus = "corrected";
 export const InvoiceStatusVoided: InvoiceStatus = "voided";
+/**
+ * InvoiceKind says how an invoice came to be and what it asks of the customer.
+ */
+export type InvoiceKind = "receipt" | "usage" | "prepaid";
+/**
+ * InvoiceKindReceipt documents a payment already made (the payment precedes the invoice).
+ */
+export const InvoiceKindReceipt: InvoiceKind = "receipt";
+/**
+ * InvoiceKindUsage is a postpaid usage invoice: a credit purchase sized to
+ * the payer's uninvoiced overdraft, paid after it is issued.
+ */
+export const InvoiceKindUsage: InvoiceKind = "usage";
+/**
+ * InvoiceKindPrepaid is a credit purchase of an amount staff chose, paid after it is issued.
+ */
+export const InvoiceKindPrepaid: InvoiceKind = "prepaid";
+/**
+ * InvoicePaymentStatus is whether an invoice that asks for payment has been paid.
+ * A receipt asks for none and has the empty status.
+ */
+export type InvoicePaymentStatus = "" | "open" | "paid" | "void";
+export const InvoicePaymentStatusNone: InvoicePaymentStatus = "";
+export const InvoicePaymentStatusOpen: InvoicePaymentStatus = "open";
+export const InvoicePaymentStatusPaid: InvoicePaymentStatus = "paid";
+/**
+ * InvoicePaymentStatusVoid: credit-noted while open; nothing is owed on it.
+ */
+export const InvoicePaymentStatusVoid: InvoicePaymentStatus = "void";
 /**
  * TaxMode determines how tax is handled on the invoice
  */
@@ -14401,11 +16750,13 @@ export const PaymentRecordStatusDisputed: PaymentRecordStatus = 6;
  */
 export type PaymentRecordType =
   | "checkout"
+  | "saved_card"
   | "auto_recharge"
   | "subscription"
   | "manual"
   | "bank_transfer";
 export const PaymentRecordTypeCheckout: PaymentRecordType = "checkout";
+export const PaymentRecordTypeSavedCard: PaymentRecordType = "saved_card";
 export const PaymentRecordTypeAutoRecharge: PaymentRecordType = "auto_recharge";
 export const PaymentRecordTypeSubscription: PaymentRecordType = "subscription";
 export const PaymentRecordTypeManual: PaymentRecordType = "manual";
@@ -14653,6 +17004,12 @@ export interface ChatBackgroundEvent {
    * ToolInvocationID is the tool call that started it.
    */
   tool_invocation_id?: string;
+  /**
+   * AgentJobID is set when the work was a background job the agent
+   * started here (models.AgentJob), not work a harness left running;
+   * TaskID then carries the same id.
+   */
+  agent_job_id?: string;
 }
 /**
  * RunEndReason is why a run that completed ended the way it did, when its
@@ -14937,11 +17294,17 @@ export const WorkerKindApp: WorkerKind = "app";
  * signal (killed), or was never allowed to run (denied by the host's policy).
  */
 export type ExecRunStatus =
+  | "queued"
   | "pending"
   | "running"
   | "exited"
   | "killed"
   | "denied";
+/**
+ * ExecRunStatusQueued: created and waiting for one of its remote's
+ * running slots (execrun.MaxRunning).
+ */
+export const ExecRunStatusQueued: ExecRunStatus = "queued";
 export const ExecRunStatusPending: ExecRunStatus = "pending";
 export const ExecRunStatusRunning: ExecRunStatus = "running";
 export const ExecRunStatusExited: ExecRunStatus = "exited";
@@ -15122,10 +17485,11 @@ export const GraphNodeStatusBlocked: GraphNodeStatus = "blocked";
 /**
  * ResourceType identifies what kind of resource a graph node represents.
  */
-export type ResourceType = "knowledge" | "app" | "agent";
+export type ResourceType = "knowledge" | "app" | "agent" | "artifact";
 export const ResourceTypeKnowledge: ResourceType = "knowledge";
 export const ResourceTypeApp: ResourceType = "app";
 export const ResourceTypeAgent: ResourceType = "agent";
+export const ResourceTypeArtifact: ResourceType = "artifact";
 /**
  * GraphEdgeType defines the type of edge relationship
  */
@@ -15140,7 +17504,8 @@ export type GraphEdgeType =
   | "references"
   | "supersedes"
   | "input"
-  | "output";
+  | "output"
+  | "runs_on";
 export const GraphEdgeTypeDependency: GraphEdgeType = "dependency";
 export const GraphEdgeTypeFlow: GraphEdgeType = "flow";
 export const GraphEdgeTypeConditional: GraphEdgeType = "conditional";
@@ -15152,12 +17517,32 @@ export const GraphEdgeTypeReferences: GraphEdgeType = "references";
 export const GraphEdgeTypeSupersedes: GraphEdgeType = "supersedes";
 export const GraphEdgeTypeInput: GraphEdgeType = "input";
 export const GraphEdgeTypeOutput: GraphEdgeType = "output";
+export const GraphEdgeTypeRunsOn: GraphEdgeType = "runs_on";
 /**
  * InterruptResourceTurn is an interrupt that holds a run's next turn before
  * its model call, with nothing in flight; its ResourceID is the run's. An
  * allow starts the turn, a deny ends the run.
  */
 export const InterruptResourceTurn: InterruptResourceType = "turn";
+/**
+ * InterruptHold is what a pending interrupt does to the run it was raised
+ * in, chosen by whoever raises it (domain.InterruptSubject.Hold).
+ */
+export type InterruptHold = "run" | "none";
+/**
+ * InterruptHoldRun, the default: the run waits for the answer. No turn
+ * of the run starts while it is pending, whatever is sent to the chat
+ * meanwhile is queued behind the run, and the interrupt ends with the
+ * run.
+ */
+export const InterruptHoldRun: InterruptHold = "run";
+/**
+ * InterruptHoldNone: the run keeps working beside it, and it stays
+ * open when the run ends, for whoever answers it and whichever run
+ * asks next. For a question that is not the run's person's to answer
+ * (a secret send its owner is asked about), or that nobody watches.
+ */
+export const InterruptHoldNone: InterruptHold = "none";
 /**
  * InterruptReasonWait is a tool call the agent made to wait: the run is
  * paused until the interrupt's deadline, when the expiry sweep settles it
@@ -15170,11 +17555,141 @@ export const InterruptReasonWait: InterruptReason = "wait";
  * owner's logins, on the tool call running there (a remote_exec) when the
  * box first reaches the login's host (INF-1173). Its resource is that call
  * (InterruptResourceToolInvocation), which keeps running: the engine holds
- * the request until the answer, and asks for it again
- * (POST /engines/{id}/egress/resolve). Allow gives the login, deny or no
- * answer in time refuses it for the sandbox. Meta is EgressLoginAskMeta.
+ * the request for a while, and asks for the answer again
+ * (POST /engines/{id}/egress/resolve); past that the request is refused
+ * and the call ends. The question holds its run (InterruptHoldRun): the
+ * next turn waits for the answer and starts with it. Allow gives the
+ * login, deny refuses it for the sandbox. Meta is EgressLoginAskMeta.
  */
 export const InterruptReasonEgressLogin: InterruptReason = "egress_login";
+/**
+ * InterruptReasonRunScope asks the person who started an agent run to let
+ * it use one of their inference.sh scopes its token does not hold
+ * (AgentRunService.GrantScope): the run's tool called this API as the run
+ * (the inference provider) and was refused for a scope its agent version
+ * declares and its starter did not hand on. Its resource is that tool call
+ * (InterruptResourceToolInvocation), which stays in progress while the
+ * question holds its run: it is no approval of the call, and nothing that
+ * answers one answers it. An allow, the starter's alone and taking a
+ * step-up from their browser sign-in (StepUpRunScopeGrant), grants the
+ * scope to that run until it ends and sends the call again; a deny, or
+ * nobody answering, fails the call, and the run does not ask for that
+ * scope again. Meta is RunScopeAskMeta.
+ */
+export const InterruptReasonRunScope: InterruptReason = "run_scope";
+/**
+ * InterruptResourceSecretSend is a request to send a secret to a host its
+ * owner has not approved (INF-1404). Its ResourceID is "<secret ref>|<host>",
+ * one pending per pair; its reason is InterruptReasonEgressLogin and its
+ * meta an EgressLoginAskMeta naming the Secret and the Approver. It may
+ * have no run and no chat (run_id, chat_id ""), and holds no run
+ * (InterruptHoldNone): it is its owner's question, open for every run
+ * that sends the secret there.
+ */
+export const InterruptResourceSecretSend: InterruptResourceType = "secret_send";
+/**
+ * InterruptResourceSandboxLogin asks a sandbox's owner whether its box
+ * gets one of their logins, when no agent's call runs there to ask on (a
+ * sandbox made with belt or an SDK): on first use of a login its
+ * credentials list as ask, or when the box asks for one
+ * (POST /sandboxes/{id}/grants/requests). Its ResourceID is
+ * "<sandbox id>|<provider>" (SandboxLoginResourceID), one pending per
+ * pair; its reason is InterruptReasonEgressLogin, its meta an
+ * EgressLoginAskMeta naming the owner as Approver. It has no run and no
+ * chat: the owner is notified and emailed. Allow gives the login to the
+ * sandbox, deny declines it for the sandbox's life.
+ */
+export const InterruptResourceSandboxLogin: InterruptResourceType = "sandbox_login";
+/**
+ * InterruptApprover is who may answer an interrupt that is not a chat's,
+ * carried in its meta under "approver": anyone holding Capability on
+ * TeamID (a team secret's vault managers), or the one person UserID.
+ */
+export interface InterruptApprover {
+  team_id?: string;
+  capability?: TeamCapability;
+  user_id?: string;
+}
+/**
+ * EgressLoginAskMeta is an egress login interrupt's meta: the sandbox, the
+ * provider and the host its box asked for, and whether its owner has a
+ * login of that provider (without one the card asks to connect one). On a
+ * secret send (InterruptResourceSecretSend) Secret names the secret
+ * (SecretSendRef),
+ * Approver who answers, and the subject fields what asked first: one send
+ * stands for every run asking about that secret and host.
+ */
+export interface EgressLoginAskMeta {
+  sandbox_id: string;
+  provider: string;
+  host: string;
+  connected: boolean;
+  secret?: string;
+  /**
+   * Keys are the keys the send carries, as the run binds them: the
+   * secret's own name, or each key of a login sent as one
+   * (SecretRef.SendName). Empty on a send raised before logins went as
+   * one: its Secret's name.
+   */
+  keys?: string[];
+  approver?: InterruptApprover;
+  /**
+   * ManyHosts: the secret was asked about for too many hosts at once;
+   * this send stands for the rest, Host "", and is answered host by host.
+   */
+  many_hosts?: boolean;
+  /**
+   * Subject is what sends the secret as a SecretSend rule names it
+   * (app:<id>, sandbox:<id>); SubjectName is how people know it: the
+   * app's namespace/name, the sandbox's name.
+   */
+  subject?: string;
+  subject_name?: string;
+  /**
+   * TaskID and AppID are the task that asked and its app.
+   */
+  task_id?: string;
+  app_id?: string;
+  /**
+   * DeclaredByApp: the task's app version names Host under the secret's
+   * hosts: in inf.yml. Said on the card; it allows nothing by itself.
+   */
+  declared_by_app?: boolean;
+  /**
+   * AgentID and Agent (namespace/name) are the agent whose run made the
+   * sandbox that asked.
+   */
+  agent_id?: string;
+  agent?: string;
+}
+/**
+ * InterruptReasonSubagent is a run's reason, never an interrupt's: the run
+ * waits on a question one of its sub-agents' runs asked, shown on its chat
+ * through an interrupt surface (INF-1291). The run's interrupt meta is
+ * SubagentWaitMeta.
+ */
+export const InterruptReasonSubagent: InterruptReason = "subagent";
+/**
+ * InterruptOrigin is the sub-agent an interrupt came from, on an interrupt
+ * a sub-agent's run raised: what an ancestor chat's card names.
+ */
+export interface InterruptOrigin {
+  /**
+   * AgentID and AgentRef ("namespace/name") are the sub-agent's.
+   */
+  agent_id?: string;
+  agent_ref?: string;
+  /**
+   * ToolInvocationID is the call in the parent chat that delegated to
+   * the sub-agent's chat (the interrupt's ChatID).
+   */
+  tool_invocation_id?: string;
+  /**
+   * Depth is the sub-agent chat's depth (Chat.Depth), 1 under a chat a
+   * person started.
+   */
+  depth: number /* int */;
+}
 /**
  * StreamDelta is the marker base for all streaming delta types.
  * Types embedding StreamDelta are routed through the delta channel.
@@ -15351,6 +17866,12 @@ export type TriggerFireStatus = "success" | "error" | "filtered";
 export const TriggerFireStatusSuccess: TriggerFireStatus = "success";
 export const TriggerFireStatusError: TriggerFireStatus = "error";
 export const TriggerFireStatusFiltered: TriggerFireStatus = "filtered";
+/**
+ * TriggerPauseReason is why the platform switched a trigger off itself.
+ * Empty: it did not (on, or switched off by a person).
+ */
+export type TriggerPauseReason = "repeated_failures";
+export const TriggerPauseRepeatedFailures: TriggerPauseReason = "repeated_failures";
 export interface TriggerFilterRule {
   field: string;
   operator: string;
@@ -15613,7 +18134,10 @@ export type StepUpAction =
   | "admin_session"
   | "admin_sensitive"
   | "team_member_change"
-  | "team_sso_change";
+  | "team_sso_change"
+  | "run_scope_grant"
+  | "scope_grant_approve"
+  | "apikey_scope_grant";
 /**
  * StepUpExport: request an account data export, or a download link.
  */
@@ -15656,14 +18180,19 @@ export const StepUpAPIKeyCreate: StepUpAction = "api_key_create";
  */
 export const StepUpSecretReveal: StepUpAction = "secret_reveal";
 /**
- * StepUpAdminSession: open the staff browser session's ten-minute admin
- * action window, inside which admin writes pass.
+ * StepUpAdminSession: open the staff browser session's admin action
+ * window (admin.session.action_window, fifteen minutes), inside which
+ * admin writes pass. Any authenticator proof of the session opens it
+ * too, so it is asked only once the window has closed.
  */
 export const StepUpAdminSession: StepUpAction = "admin_session";
 /**
- * StepUpAdminSensitive: one sensitive admin action, every time, window
- * or not (impersonation, revealing a setting's secret, a device
- * identity, exporting voucher codes). Target: the request.
+ * StepUpAdminSensitive: a sensitive admin action (impersonation, a ban,
+ * revealing a setting's secret, a device identity, exporting voucher
+ * codes, a role change). Viewing as a team and a ban or unban are
+ * answered without asking by the admin action window while the session
+ * holds platform power from the same client (auth.staffWindowCovers);
+ * the rest ask every time. Target: the request.
  */
 export const StepUpAdminSensitive: StepUpAction = "admin_sensitive";
 /**
@@ -15675,6 +18204,22 @@ export const StepUpTeamMemberChange: StepUpAction = "team_member_change";
  * StepUpTeamSSOChange: change who can enter a team through SSO.
  */
 export const StepUpTeamSSOChange: StepUpAction = "team_sso_change";
+/**
+ * StepUpRunScopeGrant: let an agent run the person started use one of
+ * their scopes it was not started with, until it ends (target:
+ * run|scope).
+ */
+export const StepUpRunScopeGrant: StepUpAction = "run_scope_grant";
+/**
+ * StepUpScopeGrantApprove: approve a scope grant of one of the
+ * person's CLI logins, adding scopes to it (target: code|scopes).
+ */
+export const StepUpScopeGrantApprove: StepUpAction = "scope_grant_approve";
+/**
+ * StepUpAPIKeyScopeGrant: add scopes to an API key (target:
+ * key|scopes).
+ */
+export const StepUpAPIKeyScopeGrant: StepUpAction = "apikey_scope_grant";
 /**
  * TeamMemberAddOutcome is what adding an existing account to a team by email
  * did (POST /teams/{id}/members, POST /orgs/{id}/admins).
@@ -15972,7 +18517,6 @@ export const ContentUnrated: ContentRating = "unrated";
  */
 export type CredentialProvider =
   | "google"
-  | "google-sa"
   | "slack"
   | "notion"
   | "github"
@@ -15982,15 +18526,12 @@ export type CredentialProvider =
   | "salesforce"
   | "discord"
   | "gcp"
-  | "reddit";
+  | "reddit"
+  | "inference";
 /**
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */
 export const CredentialProviderGoogle: CredentialProvider = "google";
-/**
- * Credential.Provider is a plain string; cast with string(...) when assigning.
- */
-export const CredentialProviderGoogleSA: CredentialProvider = "google-sa";
 /**
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */
@@ -16031,6 +18572,12 @@ export const CredentialProviderGCP: CredentialProvider = "gcp";
  * Credential.Provider is a plain string; cast with string(...) when assigning.
  */
 export const CredentialProviderReddit: CredentialProvider = "reddit";
+/**
+ * CredentialProviderInference is this API itself: nobody connects it
+ * and nothing is stored for it. An agent's call tool that names it
+ * calls the API as the run it is called in (authmethod.RunLogin).
+ */
+export const CredentialProviderInference: CredentialProvider = "inference";
 /**
  * CredentialType describes the credential category.
  */
@@ -16172,6 +18719,7 @@ export type NotificationType =
   | "auto_recharge"
   | "payment_success"
   | "payment_failed"
+  | "payment_incomplete"
   | "usage_summary"
   | "spending_limit"
   | "invoice"
@@ -16181,6 +18729,7 @@ export type NotificationType =
   | "subscription_canceled"
   | "subscription_payment_failed"
   | "subscription_trial_ending"
+  | "payment_due"
   | "welcome"
   | "welcome_agents"
   | "welcome_apps"
@@ -16197,7 +18746,10 @@ export type NotificationType =
   | "tos_update"
   | "service_notice"
   | "team_invite"
-  | "entitlement_request";
+  | "entitlement_request"
+  | "approval_request"
+  | "form_submission"
+  | "form_digest";
 /**
  * Billing notifications
  */
@@ -16205,6 +18757,7 @@ export const NotificationTypeLowBalance: NotificationType = "low_balance";
 export const NotificationTypeAutoRecharge: NotificationType = "auto_recharge";
 export const NotificationTypePaymentSuccess: NotificationType = "payment_success";
 export const NotificationTypePaymentFailed: NotificationType = "payment_failed";
+export const NotificationTypePaymentIncomplete: NotificationType = "payment_incomplete";
 export const NotificationTypeUsageSummary: NotificationType = "usage_summary";
 export const NotificationTypeSpendingLimit: NotificationType = "spending_limit";
 export const NotificationTypeInvoice: NotificationType = "invoice";
@@ -16214,6 +18767,7 @@ export const NotificationTypeSubscriptionCredit: NotificationType = "subscriptio
 export const NotificationTypeSubscriptionCanceled: NotificationType = "subscription_canceled";
 export const NotificationTypeSubscriptionPaymentFailed: NotificationType = "subscription_payment_failed";
 export const NotificationTypeSubscriptionTrialEnding: NotificationType = "subscription_trial_ending";
+export const NotificationTypePaymentDue: NotificationType = "payment_due";
 /**
  * Account notifications
  */
@@ -16249,6 +18803,15 @@ export const NotificationTypeTeamInvite: NotificationType = "team_invite";
  * An admin decided the team's entitlement request
  */
 export const NotificationTypeEntitlementRequest: NotificationType = "entitlement_request";
+/**
+ * A request waits for the recipient's approval (an interrupt with no chat)
+ */
+export const NotificationTypeApprovalRequest: NotificationType = "approval_request";
+/**
+ * Form notifications, to a form's owner when the form asks for them
+ */
+export const NotificationTypeFormSubmission: NotificationType = "form_submission";
+export const NotificationTypeFormDigest: NotificationType = "form_digest";
 /**
  * NotificationStatus represents the status of a notification
  */
@@ -16603,8 +19166,13 @@ export const StoreListingSuspended: StoreListingStatus = "suspended";
 export const StoreListingWithdrawn: StoreListingStatus = "withdrawn";
 /**
  * StoreVersionState is the lifecycle of one submitted resource version.
+ * Drafted is the one state before submission: the version's row exists so
+ * its terms and pricing can be set, nothing has been checked or reviewed,
+ * and no listing moves on its account. Submitting it takes it on from
+ * submitted like any other.
  */
 export type StoreVersionState =
+  | "drafted"
   | "submitted"
   | "checking"
   | "in_review"
@@ -16615,6 +19183,7 @@ export type StoreVersionState =
   | "rejected"
   | "blocked"
   | "withdrawn";
+export const StoreVersionDrafted: StoreVersionState = "drafted";
 export const StoreVersionSubmitted: StoreVersionState = "submitted";
 export const StoreVersionChecking: StoreVersionState = "checking";
 export const StoreVersionInReview: StoreVersionState = "in_review";
@@ -16694,6 +19263,7 @@ export const StoreFindingBlock: StoreFindingSeverity = "block";
  * StoreEventKind is the type of a store_events row.
  */
 export type StoreEventKind =
+  | "drafted"
   | "submitted"
   | "check_finished"
   | "held"
@@ -16713,6 +19283,7 @@ export type StoreEventKind =
   | "reinstated"
   | "message"
   | "note";
+export const StoreEventDrafted: StoreEventKind = "drafted";
 export const StoreEventSubmitted: StoreEventKind = "submitted";
 export const StoreEventCheckFinished: StoreEventKind = "check_finished";
 export const StoreEventHeld: StoreEventKind = "held";
@@ -16870,6 +19441,7 @@ export type TeamCapability =
   | "manage_vault"
   | "view_billing"
   | "manage_billing"
+  | "rent_engines"
   | "view_policy"
   | "manage_policy"
   | "manage_org"
@@ -16899,6 +19471,11 @@ export const TeamCapabilityCreateKeys: TeamCapability = "create_keys";
 export const TeamCapabilityManageVault: TeamCapability = "manage_vault";
 export const TeamCapabilityViewBilling: TeamCapability = "view_billing";
 export const TeamCapabilityManageBilling: TeamCapability = "manage_billing";
+/**
+ * RentEngines: renting a cloud engine, and extending a rental, which
+ * debit the team's balance for up to the rental's whole span.
+ */
+export const TeamCapabilityRentEngines: TeamCapability = "rent_engines";
 export const TeamCapabilityViewPolicy: TeamCapability = "view_policy";
 export const TeamCapabilityManagePolicy: TeamCapability = "manage_policy";
 export const TeamCapabilityManageOrg: TeamCapability = "manage_org";
@@ -17173,6 +19750,8 @@ export const AgentRunStateRejected: AgentRunState = "rejected";
 export type InterruptReason =
   | "wait"
   | "egress_login"
+  | "run_scope"
+  | "subagent"
   | "tool_approval"
   | "client_tool"
   | "widget"
@@ -17377,7 +19956,12 @@ export const InterruptResolutionDeny: InterruptResolution = "deny";
 /**
  * InterruptResourceType identifies the kind of resource an interrupt gates.
  */
-export type InterruptResourceType = "turn" | "tool_invocation" | "hook_event";
+export type InterruptResourceType =
+  | "turn"
+  | "secret_send"
+  | "sandbox_login"
+  | "tool_invocation"
+  | "hook_event";
 export const InterruptResourceToolInvocation: InterruptResourceType = "tool_invocation";
 export const InterruptResourceHookEvent: InterruptResourceType = "hook_event";
 /**

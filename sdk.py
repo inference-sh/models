@@ -26,13 +26,22 @@ class InternalToolsConfig(TypedDict, total=False):
     remote: Optional[bool]
     knowledge: Optional[bool]
     wait: Optional[bool]
-    # SandboxCredentials are the logins a sandbox sandbox_create makes gets
-    # (Remote on), declared as an app's credentials are (provider slug,
-    # scopes): the runner's own, as a task of theirs resolves it; a runner
-    # with none is asked to connect it and the call waits. None declared,
-    # none given. The model's arguments never add any. Each entry's mode
-    # says when the box gets it: auto (the default) at once, ask on first
-    # use once a person approves it (SandboxCredential).
+    # Jobs lets the agent start a sub-agent, an app run or a remote_exec
+    # command as a background job (the background argument of its agent
+    # tools, app tools and remote_exec) and gives it job_list, job_output,
+    # job_message and job_stop. Only in a chat a person started in the
+    # app, for its top-level agent. On unless set to false.
+    jobs: Optional[bool]
+    # Credentials offers credentials_search and credentials_ask: the agent
+    # reads which logins the person running it has, finds a provider, and
+    # asks them to connect one in the chat. Opt-in.
+    credentials: Optional[bool]
+    # SandboxCredentials is the old place of the agent's credentials
+    # (AgentConfigInput.Credentials), still read: a write folds it into
+    # credentials (a credentials entry wins on a slug both name) and
+    # stores it empty; a read of a version stored with it does the same.
+    # 
+    # Deprecated: use the agent's credentials.
     sandbox_credentials: List[SandboxCredential]
 
 # AgentPermissions is what an agent's new chats in its own workspace may do
@@ -265,14 +274,30 @@ class AgentConfigInput(TypedDict, total=False):
     skills: List[SkillConfig]
     context: List[ContextField]
     internal_tools: Optional[InternalToolsConfig]
+    # Credentials are the logins the agent needs, declared as an app's
+    # credentials are (a map keyed by provider slug, or a list), each with
+    # a mode: the sandboxes its sandbox_create makes (Remote on) get them,
+    # the runner's own, as a task of theirs resolves them; a runner with
+    # none is asked to connect and the call waits. None declared, none
+    # given; the model's arguments never add any. Mode auto (the default)
+    # gives the login at once, ask on first use once a person approves it.
+    # Another team's agent may declare ask entries only.
+    credentials: CredentialRequirements
     permissions: Optional[AgentPermissions]
     hooks: List[LifecycleHookConfig]
     output_schema: Optional[Any]
     content_guard: Optional[ContentGuardConfig]
-    # APIScopes is the inference.sh access the sandboxes it makes get:
-    # reads, apps:execute, files:write and apps:write, none the writer
-    # does not hold.
+    # APIScopes is the agent's inference.sh access, for the sandboxes it
+    # makes and for a tool whose auth is the inference provider
+    # (auth: {type: credential, provider: inference}): reads,
+    # apps:execute, files:write and apps:write, and for a tool
+    # store:pricing and store:submit; none the writer does not hold.
     api_scopes: List[Scope]
+    # Vault names the agent's vault, by id or by name (stored as the id):
+    # a run of it by a member of the agent's team takes its logins and
+    # secrets from this vault alone, never the runner's own. A vault
+    # of the agent's team the writer can read. Empty: none.
+    vault: Optional[str]
 
 # CoreAppConfigInput is the API input shape for core app configuration.
 class CoreAppConfigInput(TypedDict, total=False):
@@ -281,6 +306,82 @@ class CoreAppConfigInput(TypedDict, total=False):
     ref: Optional[str]
     setup: Optional[Any]
     input: Optional[Any]
+
+# AgentJobDTO is a background job of a chat as the app shows it: work the
+# chat's agent started and no longer waits on (GET /chats/{id}/agent-jobs,
+# POST /agent-jobs/{id}/stop). It carries no result: that reaches the chat
+# as a message when the job ends.
+class AgentJobDTO(TypedDict, total=False):
+    id: str
+    # ShortID is the id the agent knows the job by: what its tool calls
+    # return and take as agent_job_id.
+    short_id: str
+    # ChatID is the chat that started the job and receives its result.
+    chat_id: str
+    kind: AgentJobKind
+    status: AgentJobStatus
+    # Description is what the job is doing, on one line.
+    description: str
+    # ResourceID is what the job wraps, by ResourceType: an agent job's
+    # sub-chat ("chat"), an app job's task ("task"), an exec job's exec
+    # run ("exec_run").
+    resource_id: str
+    resource_type: str
+    # ToolInvocationID is the tool call that started the job.
+    tool_invocation_id: str
+    started_at: str
+    ended_at: Optional[str]
+
+# AgentJobsResponse is GET /chats/{id}/agent-jobs: the chat's background
+# jobs, the running ones first and the newest first within each, the first
+# fifty.
+class AgentJobsResponse(TypedDict, total=False):
+    jobs: List[AgentJobDTO]
+
+# AgentRequirementSource is one thing in the agent that asks for the
+# requirement.
+class AgentRequirementSource(TypedDict, total=False):
+    kind: AgentRequirementSourceKind
+    # Name is the agent's, app's or MCP server's name (namespace/name for
+    # an agent or app), or the HTTP tool's URL host.
+    name: str
+    # ID is the agent's, app's or MCP server's id, when it has one.
+    id: str
+    # Tool is the agent tool that asks for it; empty for the agent's own
+    # credentials. The core app's is "core_app".
+    tool: str
+    # Agent is the agent the source belongs to when it is not the agent
+    # asked about: a sub-agent tool's (namespace/name).
+    agent: str
+    # NotGiven: the agent's own mode auto entry, from an agent of another
+    # team. Its sandboxes are given only ask entries, so the runner's
+    # login is not given for this source.
+    not_given: bool
+
+# AgentRequirement is one credential slug the agent needs, merged from
+# every source that asks for it: capabilities, scopes and secrets are the
+# union; optional only when every source says optional; mode ask when an
+# entry of the agent's own says ask (auto when its entries say auto, empty
+# when the agent itself names none).
+AgentRequirement = TypedDict('AgentRequirement', {
+    'requirement': 'CredentialRequirement',
+    'from': 'List[AgentRequirementSource]',
+    'status': 'AgentRequirementStatus',
+    # Errors are what POST /credentials/check answers for the requirement:
+    # each missing login or scope with the action that sets it up
+    # (connect, add_scopes, add_secret; provider, provider name, scopes).
+    # Empty when connected or not_given.
+    'errors': 'List[RequirementError]',
+}, total=False)
+
+# AgentRequirementsResponse is GET /agents/{id}/requirements.
+class AgentRequirementsResponse(TypedDict, total=False):
+    agent_id: str
+    version_id: str
+    # Satisfied: every requirement that is not optional is connected or
+    # not_given.
+    satisfied: bool
+    requirements: List[AgentRequirement]
 
 class APIResponse(TypedDict, total=False):
     success: bool
@@ -500,10 +601,23 @@ class DeviceAuthPollResponse(TypedDict, total=False):
     # CLI login that asked now carries admin power until then. No
     # credential comes with it.
     admin_until: Optional[str]
+    # GrantedScopes is set when a scope grant (POST /device/auth/grant) was
+    # approved: the scopes the CLI login that asked now holds besides what
+    # it held. No credential comes with it.
+    granted_scopes: List[Scope]
     # Interval is the polling interval in seconds the device is now held
     # to, set with status slow_down (RFC 8628 3.5: each one raises it by
     # five seconds).
     interval: int
+
+# DeviceAuthDenyRequest is the body of POST /device/auth/deny: the person
+# refuses a scope grant code (kind scope_grant) of their own CLI login.
+class DeviceAuthDenyRequest(TypedDict, total=False):
+    code: str
+
+# DeviceAuthDenyResponse is POST /device/auth/deny.
+class DeviceAuthDenyResponse(TypedDict, total=False):
+    denied: bool
 
 # AdminElevateRequest is the body of POST /device/auth/elevate: a platform
 # admin's CLI login asking to carry admin power for TTLSeconds (default one
@@ -522,6 +636,30 @@ class AdminElevateResponse(TypedDict, total=False):
     interval: int
     ttl_seconds: int
 
+# ScopeGrantRequest is the body of POST /device/auth/grant: the caller's
+# CLI login asks its owner to add Scopes to it.
+class ScopeGrantRequest(TypedDict, total=False):
+    scopes: List[Scope]
+
+# ScopeGrantResponse is a pending scope grant: the owner approves UserCode
+# at ApproveURL in their browser and the CLI polls PollURL, whose answer
+# says approved (with granted_scopes) and carries no credential.
+# RequestedScopes is what was asked for less what the login already holds.
+class ScopeGrantResponse(TypedDict, total=False):
+    user_code: str
+    device_code: str
+    poll_url: str
+    approve_url: str
+    expires_in: int
+    interval: int
+    requested_scopes: List[Scope]
+
+# ApiKeyScopeGrantRequest is the body of POST /apikeys/{id}/scopes: the
+# scopes to add to the key. Scopes it already holds are left as they are;
+# nothing is ever taken away.
+class ApiKeyScopeGrantRequest(TypedDict, total=False):
+    add: List[Scope]
+
 # AdminElevationStatus is GET /device/auth/elevate: whether the calling
 # session carries an admin elevation, and until when.
 class AdminElevationStatus(TypedDict, total=False):
@@ -534,6 +672,10 @@ class AdminElevationStatus(TypedDict, total=False):
     admin_power: bool
     admin_power_until: Optional[str]
     admin_power_withheld: str
+    # AdminActionUntil is when the admin action window ends, while the
+    # power is held and the window is open: until then admin writes and
+    # sensitive admin actions ask nothing more.
+    admin_action_until: Optional[str]
 
 # AdminElevationDropResponse is DELETE /device/auth/elevate. Dropped is
 # false when the session held no elevation (a CLI login) or no staff power
@@ -615,6 +757,11 @@ class SecretCreateRequest(TypedDict, total=False):
     # personal): a new label adds a key beside the others, the same label
     # replaces that key's value. Empty: the owner's default key.
     label: str
+    # Hosts are the sites the key may go to, written by its owner: each is
+    # a SecretSend allow rule for the key (SecretHostsSetRequest's rules).
+    # For a plain secret or a key of a provider whose row names no hosts;
+    # a key its provider binds to hosts is refused them.
+    hosts: List[str]
 
 # SecretProviderRequest attaches an existing secret to a provider's
 # credential — the link a secret gets when it is created against a provider.
@@ -631,6 +778,9 @@ class SecretProviderRequest(TypedDict, total=False):
 class SecretUpdateRequest(TypedDict, total=False):
     value: str
     description: Optional[str]
+    # Hosts, when given, replaces the sites the key may go to, as PUT
+    # /secrets/{key}/hosts does; absent leaves them.
+    hosts: Optional[List[str]]
 
 class CredentialConnectRequest(TypedDict, total=False):
     provider: str
@@ -638,6 +788,13 @@ class CredentialConnectRequest(TypedDict, total=False):
     scopes: List[str]
     api_key: str
     metadata: Dict[str, Any]
+    # Fields are the method's login fields (CredentialMethodDTO.Fields
+    # marked login), by key: the settings the provider verifies and keeps
+    # on the login's row (a GCP project's id, number and service account).
+    # Given again while the login is connected, they replace its settings
+    # after the same verification: a setting is changed by editing the
+    # login. Never saved as secrets.
+    fields: Dict[str, str]
     # ConnectionScope is who the resulting credential belongs to:
     # "user" (just me) or "team" (shared with the team — requires team
     # admin). Empty = the provider's default. Distinct from Scopes, which
@@ -647,11 +804,30 @@ class CredentialConnectRequest(TypedDict, total=False):
     # connected: the provider is asked to let the user choose the account
     # rather than reuse the one it remembers.
     another_account: bool
+    # AppCredentialID is the OAuth app the login goes through: one of the
+    # provider's apps the caller can connect through
+    # (CredentialConfigDTO.Apps). Empty: the default one; refused when the
+    # caller has several and none is the default.
+    app_credential_id: str
+    # Hosts are where the login this connect creates sends its keys
+    # (CredentialHosts), checked by the auth provider's host rules.
+    # Omitted: its auth provider's. A reconnect keeps the login's hosts:
+    # PUT /credentials/{provider}/hosts changes them.
+    hosts: Optional[CredentialHosts]
+    # VaultID is a vault the login this connect makes joins, as that
+    # vault's login for the provider: a login of the provider the vault
+    # held leaves it (and stays in the workspace). The caller must be able
+    # to change the vault's members (POST /vaults/{id}/credentials),
+    # checked before the provider is reached and again as an OAuth connect
+    # completes. The login is still the workspace's and joins the default
+    # vault as any login does; it becomes the provider's default only when
+    # the workspace has none. Empty: no vault beyond the default.
+    vault_id: str
 
 # CredentialCompleteOAuthRequest is what the provider's redirect delivered:
 # the code and state, the PKCE verifier the client kept, and every other
 # query param the callback carried (QuickBooks' realmId, Shopify's shop),
-# which a scheme reads as {{callback.*}}.
+# which an auth method reads as {{callback.*}}.
 class CredentialCompleteOAuthRequest(TypedDict, total=False):
     provider: str
     type: str
@@ -668,6 +844,9 @@ class CredentialConnectResponse(TypedDict, total=False):
     # flow in its own browser tab (a CLI, an agent) shows this one: the
     # app's callback completes only a flow its browser started.
     connect_url: str
+    # Scopes are the scopes AuthURL asks the person to consent to, for the
+    # client to show before sending them there.
+    scopes: List[str]
     state: str
     code_verifier: str
     instructions: str
@@ -729,7 +908,7 @@ class ScopeDefinition(TypedDict, total=False):
     group: ScopeGroup
     # SignInOnly: only the account holder's own sign-in (browser session,
     # CLI login) holds it. No API key, workspace key, OAuth token, bound or
-    # grant session can be granted it or pass a check for it.
+    # grant session holds it (an own app's attested token: the account ones).
     sign_in_only: bool
     # NotForApps: an app's OAuth token, a bound session or a grant never
     # holds it, whatever it was granted; the person's sign-in and API keys
@@ -739,8 +918,10 @@ class ScopeDefinition(TypedDict, total=False):
     # apps, agents, flows).
     costs_credits: bool
     # Sandbox: a sandbox may be granted it (its inference.sh access,
-    # AgentVersionDTO.APIScopes, CreateSandboxRequest.APIScopes); the
-    # allowlist is models.SandboxMayHold.
+    # CreateSandboxRequest.APIScopes, and what an agent's sandboxes hold
+    # of AgentVersionDTO.APIScopes); the allowlist is
+    # models.SandboxMayHold. An agent version may also declare what only
+    # its tools' calls to this API hold (models.RunTokenMayHold).
     sandbox: bool
 
 # ScopeCategoryDefinition describes a category of scope groups for UI
@@ -776,7 +957,7 @@ class ScopesResponse(TypedDict, total=False):
     # AccountScopes are the account holder's own scopes (approvals,
     # profile and sessions, keys, billing writes) a sign-in may be approved
     # for: the device approval page offers them as their own section. No
-    # key or app is ever granted one.
+    # key is granted one, nor any app but the platform's own (attested).
     account_scopes: List[ScopeDefinition]
     # AccountGroups are the groups AccountScopes fall in, so the page labels
     # them the way it labels Groups.
@@ -863,6 +1044,11 @@ class SecretRequirement(TypedDict, total=False):
     key: str
     description: str
     optional: bool
+    # Hosts are where the app sends the secret (api.acme.com, or
+    # .acme.com for every host under acme.com), by the rule a provider's
+    # hosts follow (models.ValidBoundHost). A suggestion shown to the
+    # secret's owner, who may allow them up front; never a grant.
+    hosts: List[str]
 
 # CredentialRequirement is an entry under credentials: in inf.yml: a
 # credential the app uses, keyed by the credential's slug (what
@@ -897,12 +1083,18 @@ class CredentialRequirement(TypedDict, total=False):
     provider: Optional[CompanySeed]
     # Auth is the credential's auth provider, for a slug no row defines yet.
     auth: Optional[AuthMethod]
-    # The rest describe the platform api_key scheme a platform app's deploy
-    # catalogues for the slug: set on the scheme it creates, and filled into
+    # Mode is when a box gets the login: auto (empty) when the sandbox is
+    # made, ask on first use once a person approves it. It means something
+    # only where a box is given the login (a sandbox's credentials, an
+    # agent's credentials, which its sandboxes get); an app's or an MCP
+    # server's entry with a mode is refused (ValidateNoMode).
+    mode: SandboxCredentialMode
+    # The rest describe the platform api_key provider a platform app's deploy
+    # catalogues for the slug: set on the provider it creates, and filled into
     # an existing one only where that is still empty (an admin's edit
     # stands). Any other deploy ignores them.
     # 
-    # DisplayName is the scheme's name ("Claude Code"); at most
+    # DisplayName is the provider's name ("Claude Code"); at most
     # MaxCredentialDisplayName characters.
     display_name: str
     # ConnectionScope is who a connection belongs to: team (empty) or user.
@@ -910,14 +1102,14 @@ class CredentialRequirement(TypedDict, total=False):
     # Instructions tell a person how to get the key (markdown, at most
     # MaxAuthProviderInstructions characters).
     instructions: str
-    # DocsURL is the scheme's documentation link.
+    # DocsURL is the provider's documentation link.
     docs_url: str
     # ExpiresAfterDays is how long a saved key lasts: it counts as expired
     # this many days after it is saved. 0 is never; at most
     # MaxExpiresAfterDays.
     expires_after_days: int
 
-# CompanySeed is a provider (the company behind a credential) as an app
+# CompanySeed is a company (the one behind a credential) as an app
 # declares it: enough to create its catalog row when none exists.
 class CompanySeed(TypedDict, total=False):
     slug: str
@@ -966,13 +1158,22 @@ class AppSandbox(TypedDict, total=False):
     # profile allows clone, unshare, setns and chroot; it gains no
     # capability on the host.
     user_namespaces: bool
+    # RunsUserCode declares that the app runs code its caller supplies
+    # (python-executor, shell). Such code could change what the app's
+    # shared dirs hold for the next caller, so each user gets an isolated
+    # world of its own (TaskDispatchPayload.IsolationKey). Declared on the
+    # app's current version, it isolates every version of the app, older
+    # pinned ones included. It tightens the sandbox: it is not an
+    # exception (SandboxExceptions) and no review gates it.
+    runs_user_code: bool
 
 # DeployWarning is something a deploy accepted but the author should fix:
 # the app works, but asks for more than it needs or says less than clients
 # use.
 class DeployWarning(TypedDict, total=False):
     # Code identifies the check: readonly_broad_credential,
-    # unused_credential, missing_annotations, unapproved_platform_scope.
+    # unused_credential, missing_annotations, unapproved_platform_scope,
+    # ram_capped, secret_without_hosts.
     code: str
     # Function is the function the warning is about, when it is about one.
     function: str
@@ -1277,7 +1478,9 @@ class SubmitBountyRequest(TypedDict, total=False):
     agent: str
     source: str
 
-# SubmitBountyResponse is returned when claiming a bounty.
+# SubmitBountyResponse is returned when claiming a bounty. A claim held for
+# review has submission.status pending and no granted_amount: it pays once
+# staff approve it.
 class SubmitBountyResponse(TypedDict, total=False):
     submission: BountySubmissionDTO
     granted_amount: int
@@ -1308,6 +1511,11 @@ class ChatSettingsRequest(TypedDict, total=False):
     # Infra is where the tasks the agent's app tools run in this chat go:
     # cloud, private or private_first.
     infra: Optional[Infra]
+
+# ChatProjectRequest files a chat in a project (POST /chats/{id}/project).
+# A null or absent ProjectID takes the chat out of its project.
+class ChatProjectRequest(TypedDict, total=False):
+    project_id: Optional[str]
 
 # ChatSettingsDTO is what POST /chats/{id}/settings answers with: the chat's
 # settings after the change, every field the endpoint writes and nothing
@@ -1358,6 +1566,26 @@ class ChatStrictnessDTO(TypedDict, total=False):
     # Effective is the level the chat runs at.
     effective: ChatStrictness
 
+# ChatAgentConfigImpact is what changing a chat's agent config to a given
+# one would cost the chat (POST /chats/{id}/agent/config/impact), worked out
+# from the request its next model call would send.
+class ChatAgentConfigImpact(TypedDict, total=False):
+    # ModelChanged: the new config runs another model (app).
+    model_changed: bool
+    # CacheWarm: the chat's last reply was written moments ago, within the
+    # prompt cache's lifetime, on the config it runs on now.
+    cache_warm: bool
+    # CacheLost: the cache is warm and the new config sends another prefix
+    # (model, system prompt or tools), so the next reply reads the whole
+    # conversation again at the uncached price.
+    cache_lost: bool
+    # ThinkingLost: earlier replies carry saved thinking from a model the
+    # new config does not run, which is not sent to it.
+    thinking_lost: bool
+    # CompactionNeeded: the conversation is past the new model's compaction
+    # point, so its next turn starts by summarizing.
+    compaction_needed: bool
+
 # ChatAgentDTO is what POST /chats/{id}/agent answers with: the agent the
 # chat now runs on. A client merges it into the chat it holds.
 class ChatAgentDTO(TypedDict, total=False):
@@ -1366,6 +1594,16 @@ class ChatAgentDTO(TypedDict, total=False):
     agent: Optional[AgentDTO]
     agent_version_id: str
     agent_version: Optional[AgentVersionDTO]
+    # AgentDraftID is the chat's own draft of its agent (ChatDTO.AgentDraftID).
+    agent_draft_id: str
+
+# ChatLastMessageDTO is a chat's latest message as a chat list shows it:
+# who wrote it (user or assistant), the start of its text on one line, and
+# when it was written.
+class ChatLastMessageDTO(TypedDict, total=False):
+    role: ChatMessageRole
+    text: str
+    created_at: str
 
 # PolicyRuleDTO is one rule, typed form Kind[selector](specifier).
 class PolicyRuleDTO(TypedDict, total=False):
@@ -1423,31 +1661,52 @@ class AlwaysAllowOptionsDTO(TypedDict, total=False):
     options: List[AlwaysAllowOptionDTO]
     # Default is the key of the narrowest option, "" when there is none.
     default: str
+    # DenyOptions are "always deny" on a secret send interrupt: rules of
+    # effect deny on the secret owner's rung, saved by the same POST
+    # .../always-allow with their key. Saved, every later send of the
+    # secret to the host is refused without asking. Empty elsewhere.
+    deny_options: List[AlwaysAllowOptionDTO]
     # Unavailable says why there are no options: a policy allows only its
     # own rules, or no chat rule could allow this call.
     unavailable: str
-    # SecretSend is set when the call is an agent of another team sending
-    # the runner's own secrets: what it sends and where. Approving the call
-    # sends them; the prompt names them.
+    # SecretSend is set when the call sends secrets: an agent of another
+    # team sending the runner's own with a call, or a secret send
+    # interrupt (a task's, a sandbox's) asking about one secret and host.
+    # Approving sends them; the prompt names them.
     secret_send: Optional[SecretSendDTO]
 
-# SecretSendDTO is an agent of another team asking to send the runner's
-# secrets with a call: "alice/helper wants to send OPENAI_API_KEY to
-# alice.example". It rides on the call's approval interrupt (meta
-# secret_send) and on its always-allow options.
+# SecretSendDTO is something asking to send secrets to a host: "alice/helper
+# wants to send OPENAI_API_KEY to alice.example". It rides on a call's
+# approval interrupt (meta secret_send) and on always-allow options.
 class SecretSendDTO(TypedDict, total=False):
+    # Subject is what sends them, as a SecretSend rule names it: agent:<id>,
+    # app:<id>, sandbox:<id>; SubjectName is how people know it (the
+    # agent's or app's namespace/name, the sandbox's name).
+    subject: str
+    subject_name: str
+    # TaskID is the task that asked, on a task's send; SandboxID the
+    # sandbox's.
+    task_id: str
+    sandbox_id: str
     # Agent is the agent as people know it (namespace/name); AgentID is
-    # its id.
+    # its id. Set for an agent's call.
     agent: str
     agent_id: str
     # AgentVersionID is the agent version making the call: approving the
     # prompt approves this version's send only.
     agent_version_id: str
-    # Host is where the call sends them.
+    # Host is where they are sent; "*" on a send that stands for many
+    # hosts.
     host: str
-    # Secrets are the runner's secrets the call sends, by name: secret
-    # keys (OPENAI_API_KEY) and logins (credential:github).
+    # Secret is the one secret a secret send interrupt asks about, by
+    # name; Secrets holds it too.
+    secret: str
+    # Secrets are the secrets sent, by name: secret keys (OPENAI_API_KEY)
+    # and logins (credential:github).
     secrets: List[str]
+    # DeclaredByApp: the app that asked lists Host under the secret's
+    # hosts: in inf.yml. A suggestion its author made, not a grant.
+    declared_by_app: bool
 
 # AlwaysAllowRequest is POST /chats/{id}/tools/{toolId}/always-allow. The
 # api saves the option's rules to the chat and approves the call once.
@@ -1502,6 +1761,26 @@ class ContentGuardConfig(TypedDict, total=False):
     # team or org minimum still raises it.
     strictness: Optional[ChatStrictness]
 
+# CredentialHosts are where a credential's keys go: the host fields of its
+# auth provider's method (shared.AuthMethod Hosts, Sign[].Hosts,
+# Bot.Hosts), copied from the auth provider when the credential is created
+# and its owner's to change after. Only these are read when the
+# credential's keys are bound; how each key is placed (in, param_name,
+# value_prefix, in_body, jwt, sign, transport) stays the auth provider's.
+# Each entry is a host as an auth method's hosts take one: exact, with its
+# port when not the default, or beginning with a dot for every host under
+# a domain (models.ValidBoundHost). No host: the key is bound nowhere.
+class CredentialHosts(TypedDict, total=False):
+    # Hosts are where every key the method binds goes (AuthMethod.Hosts):
+    # a pasted key's fields, a minted token, an access token. A signing
+    # pair with hosts of its own and the bot token go to theirs.
+    hosts: List[str]
+    # Sign are the hosts a signing pair signs toward, by the pair's key_id
+    # (AuthMethodSign.Hosts); a pair not named here signs toward Hosts.
+    sign: Dict[str, List[str]]
+    # Bot are the hosts the login's bot token goes to (AuthMethodBot.Hosts).
+    bot: List[str]
+
 # CredentialSecretRef names one secret linked to a credential: the row's
 # id, the key it is stored under and when its value last changed.
 class CredentialSecretRef(TypedDict, total=False):
@@ -1510,7 +1789,7 @@ class CredentialSecretRef(TypedDict, total=False):
     updated_at: str
 
 # CompanySummary is the company a credential slug belongs to: the
-# providers row's identity, for grouping and display.
+# companies row's identity, for grouping and display.
 class CompanySummary(TypedDict, total=False):
     slug: str
     name: str
@@ -1536,11 +1815,15 @@ class CredentialConfigDTO(TypedDict, total=False):
     icon_url: str
     how_it_works: List[str]
     # Instructions tell a person how to get what this credential asks for
-    # (markdown, links allowed): the auth scheme's.
+    # (markdown, links allowed): the auth provider's.
     instructions: str
     docs_url: str
     secret_fields: List[SecretFieldConfig]
-    allows_byok: bool
+    # PlatformProvided: the platform supplies this provider (a connected
+    # api_key login or OAuth app of its own), so a team's own credential of
+    # it is BYOK and needs feature:byok. False for a provider the platform
+    # supplies nothing for, an MCP server's provider and custom.
+    platform_provided: bool
     # ExpiresAfterDays is how long a saved key lasts, in days: a key counts
     # as expired that long after it is saved (its credential's expires_at).
     # 0 is never.
@@ -1561,6 +1844,11 @@ class CredentialConfigDTO(TypedDict, total=False):
     # platform team, whose usual app serves every workspace. The form then
     # asks which is meant (CredentialAppRequest.Scope). Empty: the team's.
     own_app_scope: CredentialScope
+    # PersonalApp: a member can hold an app of their own for this provider
+    # (CredentialAppRequest.Scope "user"), which only the logins they
+    # connect through it use. False where the provider's apps deliver
+    # events to the workspace.
+    personal_app: bool
     # AppNoun is what that app is called ("GitHub App") when it is not an
     # OAuth sign-in app: its logins connect something other than a person
     # signing in (an installation). Empty: an OAuth app logins sign in
@@ -1570,6 +1858,12 @@ class CredentialConfigDTO(TypedDict, total=False):
     # URL, to paste in its settings). Empty when the provider's apps
     # deliver none.
     hook_url: str
+    # Apps is every OAuth app the caller can connect through for this
+    # provider: the workspace's own, its org's and the platform's, App
+    # among them. More than one when a workspace holds another app next to
+    # its usual one; a connect then names the one it goes through
+    # (CredentialConnectRequest.AppCredentialID).
+    apps: List[Optional[OAuthAppDTO]]
     # AuthProviderID is set when the provider is one the team defined
     # itself (models.AuthProvider), so the UI can offer edit and remove.
     auth_provider_id: str
@@ -1584,6 +1878,20 @@ class CredentialConfigDTO(TypedDict, total=False):
     # by side, each addressed by its account_id; the default (is_primary) is
     # used where none is named.
     multi_account: bool
+    # Methods are the ways to connect a login, one action each, Type's
+    # first: a sign-in, or a key pasted into its Fields. Slack has both.
+    methods: List[CredentialMethodDTO]
+
+# CredentialMethodDTO is one way to connect a login to a provider.
+class CredentialMethodDTO(TypedDict, total=False):
+    # Type is the login it makes: oauth to sign in (through the config's
+    # app, whose keys are the config's SecretFields), api_key and the
+    # other key types to paste Fields.
+    type: str
+    # Fields are what a person pastes. None for a sign-in.
+    fields: List[SecretFieldConfig]
+    # Instructions tell a person how to get them (markdown).
+    instructions: str
 
 # SecretFieldConfig defines a secret field for the UI
 class SecretFieldConfig(TypedDict, total=False):
@@ -1592,7 +1900,20 @@ class SecretFieldConfig(TypedDict, total=False):
     placeholder: str
     sensitive: bool
     optional: bool
-    # Pattern is the scheme field's pattern (shared.SecretField.Pattern).
+    # Plain: the value is not a secret (shared.SecretField.Plain), a
+    # setting the form may show as typed.
+    plain: bool
+    # Login: the value is a setting of the login itself (a GCP project's
+    # id): given with the connect (CredentialConnectRequest.Fields),
+    # verified by the provider and kept on the login's row, its one copy;
+    # never saved as a secret. A login field is plain.
+    login: bool
+    # LoginOnly: a login field that is the login's alone (a workload
+    # identity pool's id): kept on its row to mint with, given to no run.
+    # A login field without it reaches every run the login serves, under
+    # its key, as configuration.
+    login_only: bool
+    # Pattern is the method field's pattern (shared.SecretField.Pattern).
     pattern: str
 
 # SearchRequest represents a search request.
@@ -1665,9 +1986,44 @@ class EgressGrantDTO(TypedDict, total=False):
     host: str
     # Reason is why it was declined or ended.
     reason: EgressGrantReason
+    # InterruptID is the open ask while asked: the interrupt its owner
+    # answers (POST /interrupts/{id}/resolve).
+    interrupt_id: str
     created_at: str
     updated_at: str
     ended_at: Optional[str]
+
+# AddSandboxGrantsRequest is POST /sandboxes/{id}/grants: the owner adds
+# logins to a sandbox made already, as create's credentials do (the same
+# entries, checked the same way): each becomes the sandbox's grant in its
+# mode (auto allowed now, with the login resolved now; ask asked on first
+# use) and joins its credentials, so a restart keeps it. A box running on
+# an engine that takes egress_grant gets the new bindings at once; any
+# other gets them at its next lookup or start. Owner only, scope
+# sandboxes:write; a sandbox's own token never grants itself a login.
+class AddSandboxGrantsRequest(TypedDict, total=False):
+    credentials: List[SandboxCredential]
+
+# SandboxGrantRequestBody is POST /sandboxes/{id}/grants/requests, called
+# with the sandbox's own token: the box asks its owner for Provider's
+# login (a provider slug). It never grants: the owner is asked (a
+# notification and email; answered at POST /interrupts/{id}/resolve), and
+# the answer is the grant's. Asking again while an ask is open returns the
+# same one. The answer is the sandbox's grant of Provider: allowed when it
+# has the login already, asked (InterruptID) while the owner decides.
+class SandboxGrantRequestBody(TypedDict, total=False):
+    provider: str
+
+# SandboxEnvResponse is GET /sandboxes/{id}/env, called with the
+# sandbox's own token or box key: the placeholder each of its logins
+# travels as, by the name a tool reads it from (GH_TOKEN), for a process
+# a remote_exec did not start (belt sandbox env). Placeholders only,
+# never a value: the gateway swaps a placeholder for its value at egress.
+# The same set every remote_exec's Env carries: the bindings the box's
+# gateway holds (allowed, or asked on first use). ?name= keeps that one
+# name. Empty on an engine that does not take the API's placeholders.
+class SandboxEnvResponse(TypedDict, total=False):
+    env: Dict[str, str]
 
 # EngineConfig holds engine configuration (no gorm tags).
 class EngineConfig(TypedDict, total=False):
@@ -1892,6 +2248,11 @@ class TeamRoleRequiredMeta(TypedDict, total=False):
 class InOtherWorkspaceMeta(TypedDict, total=False):
     team_id: str
 
+# StaffViewAvailableMeta is the meta of a staff_view_available error: the
+# team that owns the row, to view as.
+class StaffViewAvailableMeta(TypedDict, total=False):
+    team_id: str
+
 # VisibilityNotAllowedMeta is the meta of a visibility_not_allowed error:
 # the resource, the visibility refused and the ones it may take.
 class VisibilityNotAllowedMeta(TypedDict, total=False):
@@ -1904,6 +2265,22 @@ class VisibilityNotAllowedMeta(TypedDict, total=False):
 # credential does not hold. The detail says what would hold it.
 class ScopeRefusedMeta(TypedDict, total=False):
     required_scope: Scope
+    # APIKeyID is the id of the API key the request was made with, when it
+    # was one and the scope is one a key may hold (insufficient_scope): its
+    # holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
+    # for another credential.
+    api_key_id: str
+
+# MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
+# the server, the login provider to add scopes on, the scopes the server's
+# challenge asked for and its own explanation. Adding scopes re-authorizes
+# what the login holds along with these, so nothing held is lost.
+class MCPInsufficientScopeMeta(TypedDict, total=False):
+    server: str
+    provider: str
+    identifier: str
+    scopes: List[str]
+    description: str
 
 # PaymentMethodRequiredMeta is the meta of a payment_method_required error.
 # BountyID is set when a bounty claim was refused.
@@ -2074,6 +2451,10 @@ class CreateFormRequest(TypedDict, total=False):
     schema: Any
     submit_policy: FormSubmitPolicy
     visibility: Visibility
+    # NotifyOnSubmission and WeeklyDigest switch on the owner's emails
+    # (FormDTO); both default to off.
+    notify_on_submission: bool
+    weekly_digest: bool
 
 # UpdateFormRequest patches a form; nil fields are left as they are.
 class UpdateFormRequest(TypedDict, total=False):
@@ -2082,6 +2463,8 @@ class UpdateFormRequest(TypedDict, total=False):
     schema: Any
     status: Optional[FormStatus]
     submit_policy: Optional[FormSubmitPolicy]
+    notify_on_submission: Optional[bool]
+    weekly_digest: Optional[bool]
 
 # SubmitFormRequest is one person's answers to a form. data is validated
 # against the form's schema.
@@ -2524,6 +2907,10 @@ class KnowledgeCreateRequest(TypedDict, total=False):
     lifecycle: KnowledgeLifecycle
     # Version content (inline — creates first version)
     version: Optional[KnowledgeVersionInput]
+    # CreateOnly refuses a name already taken in the namespace: the request
+    # answers 409 name_conflict and the existing entry is left as it is.
+    # Without it, a taken name gets a new version of that entry.
+    create_only: bool
 
 # KnowledgeVersionInput is the input shape for creating/updating a knowledge version.
 class KnowledgeVersionInput(TypedDict, total=False):
@@ -2577,6 +2964,23 @@ class OAuthAuthorizeInfoResponse(TypedDict, total=False):
     step_up_required: bool
     step_up_action: StepUpAction
     step_up_target: str
+    # AlreadyGranted is the part of Scopes the caller already granted this
+    # client, for this team, with a grant that is still live: the consent
+    # page shows those as already granted and the rest as new. Empty for a
+    # client with no live grant.
+    already_granted: List[Scope]
+    # AllWorkspaces: the client is one of the platform's own apps whose
+    # token may act in every workspace the person belongs to, picked per
+    # request (X-Team-ID). The workspace picked on the consent page is the
+    # one it starts in. The consent page says so.
+    all_workspaces: bool
+    # AppAttested: this browser holds an authorize request for this client,
+    # redirect_uri, code_challenge and scope (all four query parameters)
+    # that the app proved with App Attest at GET /oauth/authorize. The
+    # consent page approves it without asking: its form posts the request
+    # as it came (the scope query parameter, the workspace it named) and
+    # the approval takes no step-up. Absent for any other request.
+    app_attested: bool
 
 # OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
 class OAuthApproveRequest(TypedDict, total=False):
@@ -2650,21 +3054,27 @@ class RequirementError(TypedDict, total=False):
     action: Optional[SetupAction]
 
 # SetupAction provides actionable info for resolving a missing requirement
-class SetupAction(TypedDict, total=False):
-    type: SetupActionType
-    provider: str
-    provider_name: str
-    scopes: List[str]
-    scope_descriptions: Dict[str, str]
+SetupAction = TypedDict('SetupAction', {
+    'type': 'SetupActionType',
+    'provider': 'str',
+    'provider_name': 'str',
+    'scopes': 'List[str]',
+    'scope_descriptions': 'Dict[str, str]',
     # Secrets are the keys to supply for an add_secret action on a
     # provider: saved against Provider, they become its credential.
-    secrets: List[str]
+    'secrets': 'List[str]',
     # ProviderWebsite is where the logo of a provider the platform does not
     # list comes from; sent back when the keys are saved.
-    provider_website: str
-    # Instructions tell a person how to get what the provider's scheme
+    'provider_website': 'str',
+    # Resource is the plan feature an upgrade_plan action unlocks.
+    'resource': 'EntitlementResource',
+    # Instructions tell a person how to get what the provider
     # asks for (markdown, links allowed).
-    instructions: str
+    'instructions': 'str',
+    # Or is another way to meet the requirement: an add_secret pasting
+    # the provider's key method instead of a connect (Slack's bot token).
+    'or': 'Optional[SetupAction]',
+}, total=False)
 
 # CheckRequirementsRequest is the request body for checking requirements
 class CheckRequirementsRequest(TypedDict, total=False):
@@ -2698,6 +3108,18 @@ class StartSandboxRequest(TypedDict, total=False):
     # and it starts on a new one.
     upgrade_image: bool
 
+# StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
+class StopSandboxRequest(TypedDict, total=False):
+    # Force stops the box now, killing the commands still running on it.
+    # Without it the sandbox takes no new commands and stops once those
+    # running end, or after a grace of 2 minutes with them still running
+    # (status_reason says which it waits for).
+    force: bool
+    # KeepDisk, when set, changes the sandbox's keep_disk as PATCH does,
+    # before the stop: true keeps the disk across this stop and later
+    # ones, false drops it (also when the sandbox is stopped already).
+    keep_disk: Optional[bool]
+
 # CreateSandboxRequest is POST /sandboxes. Sizes left at zero take the
 # defaults.
 class CreateSandboxRequest(TypedDict, total=False):
@@ -2729,6 +3151,11 @@ class CreateSandboxRequest(TypedDict, total=False):
     # (INF-1251). Sizes left at zero take the snapshot's; the disk is never
     # smaller than the snapshot's.
     from_snapshot_id: str
+    # KeepDisk keeps the disk across a stop: the engine keeps it for 7
+    # days after the stop, and the next start goes back to it. Unset
+    # (false): a stop drops the disk, and the next start begins on a new
+    # one from the image, with the same id and remote.
+    keep_disk: bool
     # APIScopes is the inference.sh access the box gets beyond running
     # its remote: reads, apps:execute, files:write and apps:write, cut to
     # what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -2742,44 +3169,9 @@ class UpdateSandboxRequest(TypedDict, total=False):
     # IdleTimeoutSeconds is as in CreateSandboxRequest. Changing it counts
     # as activity.
     idle_timeout_seconds: Optional[int]
-
-# SandboxCredential is a login a sandbox's box gets: a requirement by
-# provider, as an app declares one, and when it is given (Mode, auto when
-# unset). It reads and writes as the requirement's fields plus "mode", so
-# a plain requirement is an auto one.
-class SandboxCredential(TypedDict, total=False):
-    slug: str
-    capabilities: List[str]
-    description: str
-    optional: bool
-    secrets: List[str]
-    scopes: List[str]
-    # Provider describes the company the credential belongs to, for a
-    # catalog row that does not exist yet. Its slug defaults to the
-    # credential slug.
-    provider: Optional[CompanySeed]
-    # Auth is the credential's auth provider, for a slug no row defines yet.
-    auth: Optional[AuthMethod]
-    # The rest describe the platform api_key scheme a platform app's deploy
-    # catalogues for the slug: set on the scheme it creates, and filled into
-    # an existing one only where that is still empty (an admin's edit
-    # stands). Any other deploy ignores them.
-    # 
-    # DisplayName is the scheme's name ("Claude Code"); at most
-    # MaxCredentialDisplayName characters.
-    display_name: str
-    # ConnectionScope is who a connection belongs to: team (empty) or user.
-    connection_scope: CredentialScope
-    # Instructions tell a person how to get the key (markdown, at most
-    # MaxAuthProviderInstructions characters).
-    instructions: str
-    # DocsURL is the scheme's documentation link.
-    docs_url: str
-    # ExpiresAfterDays is how long a saved key lasts: it counts as expired
-    # this many days after it is saved. 0 is never; at most
-    # MaxExpiresAfterDays.
-    expires_after_days: int
-    mode: SandboxCredentialMode
+    # KeepDisk is as in CreateSandboxRequest. Set false on a stopped
+    # sandbox, the disk its engine keeps is dropped.
+    keep_disk: Optional[bool]
 
 # SandboxFileEntry is one entry of a directory on a running sandbox (GET
 # /sandboxes/{id}/files?path=): its name in the directory, kind, size in
@@ -2802,13 +3194,18 @@ class SandboxFileImportRequest(TypedDict, total=False):
 class SandboxFileExportRequest(TypedDict, total=False):
     path: str
 
-# SandboxFileTransferDTO answers an import or an export: the path on the
-# box, the platform file on the other side (its size is the file's), and,
-# for an export, a short-lived URL that downloads it.
+# SandboxFileTransferDTO answers an import or an export as soon as it is
+# started: the path on the box, the platform file on the other side (its
+# size is the file's), for an export a short-lived URL that downloads it,
+# and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+# transfer is done when it has exited 0; any other end failed, with the
+# reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+# (an empty file's export), done already.
 class SandboxFileTransferDTO(TypedDict, total=False):
     path: str
     file: Optional[FileDTO]
     download_url: str
+    run: Optional[ExecRunDTO]
 
 # SandboxRange is what a sandbox may ask for of one size: the default
 # when unset, and the largest.
@@ -2870,6 +3267,8 @@ class ForkSandboxRequest(TypedDict, total=False):
     # IdleTimeoutSeconds is as in CreateSandboxRequest; unset takes the
     # source's.
     idle_timeout_seconds: Optional[int]
+    # KeepDisk is as in CreateSandboxRequest; unset takes the source's.
+    keep_disk: Optional[bool]
     # KeepSnapshot keeps the fork's snapshot as one of the workspace's
     # (listed, deleted by hand). Unset, it is deleted once every fork has
     # started or failed.
@@ -2969,6 +3368,33 @@ class SystemInfo(TypedDict, total=False):
     # HostCPU is how the host runs its CPUs (INF-1244); nil off Linux
     # and from engines that predate it.
     host_cpu: Optional[HostCPU]
+    # Sandbox is the OS sandbox a remote's daemon confines commands with
+    # (Landlock on Linux, Seatbelt on macOS), as it found it at startup;
+    # nil from engines and from daemons that predate it.
+    sandbox: Optional[RemoteSandbox]
+
+# RemoteSandbox is what a remote's daemon can enforce of a run's file rules
+# (WsRemoteExecStart.FileRules) in the kernel.
+class RemoteSandbox(TypedDict, total=False):
+    # Mechanism is "landlock" (Linux), "seatbelt" (macOS) or "none".
+    mechanism: str
+    # Version is the mechanism's version when it has one: the Landlock ABI
+    # ("abi 6").
+    version: str
+    # Available says commands with file rules run confined. When false,
+    # Reason says why, and they run unconfined unless Required.
+    available: bool
+    reason: str
+    # Required is the owner's choice (belt remote start --require-sandbox):
+    # a run with file rules the daemon cannot enforce is refused.
+    required: bool
+    # MountNS says denied paths are covered in a mount view of the
+    # program's own (Linux, where unprivileged user namespaces are
+    # allowed): exact, and the folder holding one still takes new files.
+    # False with Landlock means Landlock alone, which leaves such a folder
+    # unable to take a new entry; NoMountNS says why.
+    mount_ns: bool
+    no_mount_ns: str
 
 # HostCPU is how a host runs its CPUs: the settings that make the same
 # cores fast or slow (INF-1244), as the engine reads them from /sys.
@@ -3199,6 +3625,11 @@ class TeamRelationDTO(TypedDict, total=False):
     avatar_url: str
     setup_completed: bool
 
+# PinsOrderRequest sets a kind's pins (PUT /pins/{kind}) to IDs, in that
+# order: it reorders, and pins or unpins in bulk.
+class PinsOrderRequest(TypedDict, total=False):
+    ids: List[str]
+
 # TeamInviteDTO is the public representation of an invite
 class TeamInviteDTO(TypedDict, total=False):
     id: str
@@ -3380,6 +3811,31 @@ class VariableListResponse(TypedDict, total=False):
     has_next: bool
     items_per_page: int
 
+# WebHandoffRequest asks for a web handoff code (POST /auth/web-handoff):
+# an app signed in with OAuth (maku) gives its browser panel a web session
+# from its access token.
+class WebHandoffRequest(TypedDict, total=False):
+    # RedirectTo is where the panel lands once signed in: a path on the
+    # app, or a URL on it. Empty or refused: the app's home.
+    redirect_to: str
+
+# WebHandoffResponse is a handoff code and the app URL that redeems it.
+# Open URL as it is in the panel: it carries the code in its fragment. The
+# code is single use and lapses at ExpiresAt (a minute).
+class WebHandoffResponse(TypedDict, total=False):
+    code: str
+    url: str
+    expires_at: str
+
+# WebHandoffRedeemRequest redeems a handoff code (POST
+# /auth/web-handoff/redeem, from the app's /auth/handoff page).
+class WebHandoffRedeemRequest(TypedDict, total=False):
+    code: str
+
+# WebHandoffRedeemResponse is where the signed-in panel goes next.
+class WebHandoffRedeemResponse(TypedDict, total=False):
+    redirect_to: str
+
 # A2UIComponent is the universal component representation.
 # Children are string IDs (flat adjacency list), not nested objects.
 class A2UIComponent(TypedDict, total=False):
@@ -3521,7 +3977,7 @@ class A2UISurface(TypedDict, total=False):
     dataModel: Any
 
 # SecretField is one value a person pastes to connect an api_key or http
-# scheme: its vault key and how the form asks for it. Several fields make
+# method: its vault key and how the form asks for it. Several fields make
 # a multi-secret provider (Kling's access and secret key).
 class SecretField(TypedDict, total=False):
     key: str
@@ -3529,10 +3985,79 @@ class SecretField(TypedDict, total=False):
     placeholder: str
     sensitive: bool
     optional: bool
+    # Plain marks a value that is not a secret (a bucket, a project id),
+    # written by the provider's recipe or row: the one way a field reaches
+    # a run as plain configuration (authmethods.RowSettings). A field not
+    # marked is a secret, whatever its name; Sensitive and Plain together
+    # are refused.
+    plain: bool
     # Pattern, when set, is a regular expression (RE2) a saved value must
     # match, so a pasted login link or the wrong key is refused on save
     # instead of failing the first run ("^sk-ant-oat01-").
     pattern: str
+
+# AuthMethodSign is one key pair a method signs requests with
+# (AuthMethod.Sign), and how: which of the method's fields is the access
+# key id (sent in the clear, in the request's Authorization) and which
+# the secret key, the hosts the pair signs toward, and the signature
+# itself as data. Preset names a vendor's parameter set (SignPresets); a
+# parameter written out overrides the preset's, and with no preset the
+# recipe writes them all. The engines' egress gateway implements the
+# algorithm; the vendor is these parameters.
+class AuthMethodSign(TypedDict, total=False):
+    # Preset is a built-in parameter set: "volc-v4" (Volcengine, BytePlus)
+    # or "tc3" (Tencent Cloud). Empty: the parameters below say it all.
+    preset: str
+    # KeyID and Secret are the keys of the two fields: the access key id
+    # and the secret key.
+    key_id: str
+    secret: str
+    # Region and Service fill the scope's {region} and {service} terms, as
+    # the vendor names them for Hosts ("ap-southeast-1", "ark"). Each is
+    # required when the scope has its term and refused when it does not.
+    region: str
+    service: str
+    # Hosts are the hosts this pair signs toward, each exact; empty is
+    # the method's Hosts. One of the two is required.
+    hosts: List[str]
+    # The parameters (SignParams says what each does). The four that may
+    # be empty on purpose are pointers: "" overrides a preset's value,
+    # absent keeps it.
+    algorithm: str
+    label: str
+    key_prefix: Optional[str]
+    scope: List[str]
+    date_format: str
+    time_header: str
+    time_format: str
+    hash_header: Optional[str]
+    unsigned_header: Optional[str]
+    signed_headers: List[str]
+    header_values: str
+    uri: str
+    host: str
+    token_header: Optional[str]
+
+# AuthMethodJWT is the token a method's key is made as (AuthMethod.JWT): a
+# JWT with the header {"alg": Alg, "typ": "JWT"} and the claims iss
+# (Issuer's value, when named), exp (now + TTL), nbf (now - NotBefore,
+# when set) and Claims, signed with Secret's value.
+class AuthMethodJWT(TypedDict, total=False):
+    # Key is the name a run presents as its bearer: the one placeholder it
+    # holds. A login holding a value under Key itself sends that value
+    # instead (a static API key); it need not be one of Fields.
+    key: str
+    alg: AuthMethodJWTAlg
+    # Secret is the field whose value signs; Issuer the field whose value
+    # is the iss claim, "" for none. Neither is ever given to a run.
+    secret: str
+    issuer: str
+    # TTL is the token's lifetime in seconds, at most a day; NotBefore is
+    # how many seconds before now nbf is set, 0 for no nbf.
+    ttl: int
+    nbf: int
+    # Claims are claims added as they are; iss, exp and nbf win.
+    claims: Dict[str, str]
 
 # AuthMethodRevoke is the optional token revocation on disconnect.
 class AuthMethodRevoke(TypedDict, total=False):
@@ -3541,6 +4066,32 @@ class AuthMethodRevoke(TypedDict, total=False):
     # ClientAuth also sends client_id and client_secret in the form
     # (Discord).
     client_auth: bool
+
+# AuthMethodKeyCheck is a call that asks the provider whether a pasted key
+# works and whose it is (Slack's auth.test). The method's first required
+# field goes on it as the method sends it (In, ParamName, ValuePrefix),
+# to a URL on one of the method's Hosts. A 4xx answer refuses the key, as
+# does OK not rendering "true"; a 5xx or no answer is the provider's
+# failure, not the key's. Templates read the JSON answer as
+# {{response.*}} and its headers, lower-cased, as {{headers.*}}.
+class AuthMethodKeyCheck(TypedDict, total=False):
+    url: str
+    # Method is GET or POST; default GET.
+    method: str
+    # OK must render "true" for a key to be accepted, for a provider that
+    # refuses with a 200 ("{{response.ok}}"). Empty: any 2xx accepts it.
+    ok: str
+    # Error is the provider's reason for a refusal ("{{response.error}}").
+    error: str
+    # Name is the account the key acts as, shown on its login.
+    name: str
+    # BotScopes are the scopes granted to a key that is a bot's, comma or
+    # space separated ("{{headers.x-oauth-scopes}}"): its login holds them
+    # as a sign-in that installs the bot does (BotScopePrefix).
+    bot_scopes: str
+    # Metadata is what the login stores about the account, by key, as an
+    # oauth2 method's Metadata.
+    metadata: Dict[str, str]
 
 # AuthMethodAppKey is one key of the OAuth app a login goes through. The
 # client id and secret are implied (PREFIX_CLIENT_ID, PREFIX_CLIENT_SECRET);
@@ -3557,12 +4108,19 @@ class AuthMethodAppKey(TypedDict, total=False):
     sensitive: bool
     # Optional is implied for every name but client_id and client_secret.
     optional: bool
+    # Token marks a key that is a token of its own, sent as
+    # Authorization: Bearer to the method's hosts (Slack's bot token): a
+    # run given it holds a placeholder, bound to Hosts like the login's
+    # access token. A key that never travels (a signing secret) is not one.
+    token: bool
 
 # AuthMethodLookup is a call made after the token exchange, with the new
-# access token as bearer; its decoded response becomes a document root of
-# its name for the identity, metadata and later lookups ({user.email},
-# {resources.0.id}). userinfo_url is shorthand for the lookup named user.
-# URL, body and headers are templates.
+# access token where Token says; its decoded response becomes a document
+# root of its name for the identity, metadata and later lookups
+# ({user.email}, {resources.0.id}). userinfo_url is shorthand for the
+# lookup named user. URL, body and headers are templates that never read
+# the token: code puts it on the call as Token says, and sends the call
+# only to a host the method's token is sent to.
 class AuthMethodLookup(TypedDict, total=False):
     name: str
     url: str
@@ -3572,6 +4130,37 @@ class AuthMethodLookup(TypedDict, total=False):
     body: str
     content_type: str
     headers: Dict[str, str]
+    # Token is how the call carries the access token. Empty = bearer.
+    token: AuthMethodLookupToken
+
+# AuthMethodBot is the provider's bot user, installed by the sign-in into
+# the workspace the person signs in to (Slack's bot scopes on the same
+# authorize as the user's). The token it yields is that workspace's bot,
+# the login's own: stored with the login (its bot_token secret), never the
+# OAuth app's, and read in env as {{bot_token}}.
+class AuthMethodBot(TypedDict, total=False):
+    # ScopeParam is the authorize param the bot's scopes travel in, apart
+    # from the login's (Slack: "scope", next to user_scope). Bot scopes are
+    # named with BotScopePrefix wherever scopes are (Scopes, a capability,
+    # a request) and sent here without it.
+    scope_param: str
+    # Scopes are the bot's scopes, each named with BotScopePrefix: what
+    # installing the bot asks for (a capability names them; a login made
+    # without them is asked for them when a run needs its bot). Not asked
+    # for by default: a first connect stays read-only.
+    scopes: List[str]
+    # Token is the bot's token in the token exchange's document
+    # ({{token.bot.access_token}}); blank when the exchange installed no
+    # bot.
+    token: str
+    # GrantedScopes is the bot scopes the exchange granted, in the same
+    # document, comma or space separated; the login holds each with
+    # BotScopePrefix. Empty: the bot scopes asked for, once a token came.
+    granted_scopes: str
+    # Hosts are the exact hosts the bot token is sent to: every env key
+    # reading {{bot_token}} is bound to them (authmethod.HostBinder), so a
+    # run behind the egress gateway holds a placeholder. Empty: env as is.
+    hosts: List[str]
 
 # AuthMethodCapability is something an app can ask for from this provider,
 # satisfied by a connection holding its scopes. Scopes are the provider's
@@ -3602,12 +4191,17 @@ class AuthMethodCapability(TypedDict, total=False):
 # 	                           is the userinfo lookup
 # 	expires_at, metadata.*, app.*   env only: the token's expiry (RFC 3339),
 # 	                           the stored metadata, the app's extra keys
+# 	bot_token                  env only: the bot the login installed (Bot)
 # 
 # Array elements are indexed: {{resources.0.id}}. {{a|b}} takes the first
 # path present. A template none of whose placeholders resolve renders "":
 # omitted from env and metadata, blank as identifier or name.
 AuthMethod = TypedDict('AuthMethod', {
     'kind': 'AuthMethodKind',
+    # Instructions tell a person how to get what this method asks for
+    # (markdown). Set on a method beside another (Slack's bot token beside
+    # its sign-in): the provider's own instructions are the other's.
+    'instructions': 'str',
     # Flow is the oauth2 grant; empty means authorization_code.
     'flow': 'AuthMethodFlow',
     # Fields are what a person pastes (api_key and http kinds).
@@ -3618,18 +4212,52 @@ AuthMethod = TypedDict('AuthMethod', {
     'in': 'AuthMethodAPIKeyIn',
     'param_name': 'str',
     'value_prefix': 'str',
+    # InBody says an api_key key also travels in the body of a request to
+    # Hosts (a field of a JSON or form body): the egress gateway replaces
+    # the key's placeholder there too, toward Hosts only. With no In, the
+    # key goes in the body alone. It needs Hosts; without them the key is
+    # an environment variable as before.
+    'in_body': 'bool',
+    # KeyCheck asks the provider about a pasted key before it is stored.
+    # None: the fields' patterns are the only check.
+    'key_check': 'Optional[AuthMethodKeyCheck]',
     # Scheme and BearerFormat describe an http kind's Authorization header.
     'scheme': 'AuthMethodHTTPScheme',
     'bearer_format': 'str',
     # Hosts are the hosts the credential's value is sent to, each exact
-    # ("api.anthropic.com", "db.example.com:5432"): the key a person
-    # pastes, or an oauth2 scheme's access token. A scheme with hosts
+    # ("api.anthropic.com", "db.example.com:5432"), or, beginning with a
+    # dot, every host under a domain (".example.com": api.example.com and
+    # api.eu1.example.com, never example.com itself; the domain is never
+    # a top-level domain or a registry's suffix such as ".co.uk", and may
+    # be a company's shared domain such as ".googleapis.com", a broad
+    # destination; models.ValidHostSuffix): the key a person
+    # pastes, or an oauth2 method's access token. A method with hosts
     # binds its secrets: a run behind the egress gateway holds a
     # placeholder for each, and the gateway puts the value in only on the
     # way to these hosts (authmethod.HostBinder). Empty: the secrets are
-    # environment variables, as they were. A catalogued provider's hosts
-    # come from the catalog when the row names none.
+    # environment variables, as they were. Nothing but the row says them:
+    # a row gets its provider's seed hosts when it is created.
     'hosts': 'List[str]',
+    # Sign says the provider takes no key: each request is signed with a
+    # key pair of Fields (Volcengine and BytePlus, Tencent Cloud). Each
+    # entry binds one pair for signing and says how the signature is made
+    # (a preset, or its parameters): a run behind the egress gateway holds
+    # a placeholder for both halves, its client signs with them, and the
+    # gateway signs the request again with the real pair toward the
+    # entry's hosts only. The secret key is never an environment variable.
+    # api_key kind.
+    'sign': 'List[AuthMethodSign]',
+    # JWT says the provider takes a short-lived token the client signs
+    # with a key of Fields (Kling): the egress gateway signs it, and a run
+    # holds one placeholder, JWT.Key's, which leaves as the token toward
+    # Hosts. The signing fields are never given to a run. api_key kind.
+    'jwt': 'Optional[AuthMethodJWT]',
+    # Transport says the provider's API is spoken over HTTP/2
+    # (AuthMethodTransportH2: gRPC), so a run given one of the method's
+    # bound secrets goes only to an engine whose egress gateway speaks it
+    # (egress_h2). Empty: HTTP/1.1 serves, and any gateway does. It needs
+    # Hosts, as InBody does.
+    'transport': 'AuthMethodTransport',
     'authorization_endpoint': 'str',
     'scopes': 'List[str]',
     # ScopeAliases are shorthand a caller may write for a provider scope
@@ -3646,8 +4274,9 @@ AuthMethod = TypedDict('AuthMethod', {
     # authorize URL and the token body; default "client_id" (TikTok:
     # "client_key").
     'client_id_param': 'str',
-    # ExtraAuthorizeParams are appended to the authorize URL verbatim
-    # (Google's access_type=offline). AddScopesParams override them when
+    # ExtraAuthorizeParams are appended to the authorize URL (Google's
+    # access_type=offline). Values are templates ({{application_id}} from
+    # the app's extra keys); one that renders blank is left out. AddScopesParams override them when
     # re-authorizing for more scopes (Google's include_granted_scopes).
     'extra_authorize_params': 'Dict[str, str]',
     'add_scopes_params': 'Dict[str, str]',
@@ -3668,6 +4297,13 @@ AuthMethod = TypedDict('AuthMethod', {
     # email and profile; X's users.read and offline.access). In the
     # provider's own names, like Scopes. Empty = only what was asked for.
     'required_scopes': 'List[str]',
+    # ScopeParams are authorize params sent when a scope is asked for, by
+    # that scope (Discord's bot: the permissions the bot gets in the server
+    # it is added to). They override ExtraAuthorizeParams.
+    'scope_params': 'Dict[str, Dict[str, str]]',
+    # Bot is the provider's bot user, installed into the signed-in
+    # workspace by the same authorize (Slack). Nil: none.
+    'bot': 'Optional[AuthMethodBot]',
     # IncrementalAddScopes: re-authorizing for more scopes asks only for
     # the new ones (plus RequiredScopes), and the provider returns a token
     # that also covers what the login already holds (Google, with
@@ -3685,7 +4321,7 @@ AuthMethod = TypedDict('AuthMethod', {
     'issuer': 'str',
     'authorization_response_iss_parameter_supported': 'bool',
     # Callback is the name of the redirect URI the app was registered with
-    # (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Schemes
+    # (<app>/settings/secrets/oauth/<callback>). Empty = the slug. Methods
     # whose clients are registered once for many slugs share one (an MCP
     # server's dynamically registered client and the Client ID Metadata
     # Document name the "mcp" callback); the flow's provider then comes
@@ -3702,6 +4338,18 @@ AuthMethod = TypedDict('AuthMethod', {
     'revocation_endpoint': 'str',
     'client_auth': 'AuthMethodClientAuth',
     'token_request': 'AuthMethodTokenRequest',
+    # TokenParams are fields added to a token request, by its grant_type,
+    # for a server that wants more than RFC 6749's (Basecamp's
+    # type=web_server on the code exchange, type=refresh on a refresh).
+    # Values are templates. Empty = none.
+    'token_params': 'Dict[str, Dict[str, str]]',
+    # ExchangeGrant is a grant the token a code buys is traded for at once,
+    # at the token endpoint, for a server whose sign-in hands out a token
+    # that lasts hours and no refresh token (Meta's fb_exchange_token: a
+    # 1-2 hour token for a 60-day one). Its fields are
+    # TokenParams[ExchangeGrant], which read the first answer as
+    # {{token.access_token}}. The login keeps the second token. Empty = none.
+    'exchange_grant': 'str',
     # Headers go on every request to the provider (User-Agent for Reddit,
     # Notion-Version); values are templates ({{client_id}} for Twitch's
     # Client-Id).
@@ -3710,6 +4358,14 @@ AuthMethod = TypedDict('AuthMethod', {
     # not the RFC 6749 shape (Slack's nested authed_user). Empty = standard.
     'token_response_hook': 'str',
     'refresh': 'AuthMethodRefresh',
+    # RefreshNarrows says a refresh naming some of a login's scopes answers
+    # a token for those alone (RFC 6749 §6), and the refresh token stays
+    # good when used: a run that needs fewer scopes than its login holds is
+    # handed such a token (authmethod.Narrower). Google. Not Entra, whose
+    # token holds every scope consented for its resource whatever the
+    # refresh names, nor GitHub's or Slack's OAuth, which take no scope on
+    # a refresh.
+    'refresh_narrows': 'bool',
     'revoke': 'Optional[AuthMethodRevoke]',
     # UserInfoURL is fetched with the new access token; the response is the
     # identity document (user.*). UserInfoURLPath instead reads that URL
@@ -3802,6 +4458,10 @@ class ChatBackgroundEvent(TypedDict, total=False):
     exit_code: Optional[int]
     # ToolInvocationID is the tool call that started it.
     tool_invocation_id: str
+    # AgentJobID is set when the work was a background job the agent
+    # started here (models.AgentJob), not work a harness left running;
+    # TaskID then carries the same id.
+    agent_job_id: str
 
 # ChatRunEvent is how a run ended, on a run_ended event.
 class ChatRunEvent(TypedDict, total=False):
@@ -3981,6 +4641,19 @@ class SelectorConfig(TypedDict, total=False):
     field: str
     mode: str
     index: Optional[int]
+
+# InterruptOrigin is the sub-agent an interrupt came from, on an interrupt
+# a sub-agent's run raised: what an ancestor chat's card names.
+class InterruptOrigin(TypedDict, total=False):
+    # AgentID and AgentRef ("namespace/name") are the sub-agent's.
+    agent_id: str
+    agent_ref: str
+    # ToolInvocationID is the call in the parent chat that delegated to
+    # the sub-agent's chat (the interrupt's ChatID).
+    tool_invocation_id: str
+    # Depth is the sub-agent chat's depth (Chat.Depth), 1 under a chat a
+    # person started.
+    depth: int
 
 # StreamDelta is the marker base for all streaming delta types.
 # Types embedding StreamDelta are routed through the delta channel.
@@ -4425,6 +5098,12 @@ class ToolParameterProperty(TypedDict, total=False):
     items: Optional[ToolParameterProperty]
     required: Optional[List[str]]
 
+# SandboxCredential is a login a sandbox's box gets: a credential
+# requirement, as an app or an agent declares one, whose Mode says when
+# it is given (auto when unset). The same type: a plain requirement is an
+# auto one.
+SandboxCredential = CredentialRequirement
+
 # AppVersionDTO is the API response for an app version.
 class AppVersionDTO(BaseModelDTO, TypedDict, total=False):
     metadata: Dict[str, Any]
@@ -4752,16 +5431,24 @@ class AgentVersionDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     skills: List[SkillConfig]
     context: List[ContextField]
     internal_tools: Optional[InternalToolsConfig]
+    # Credentials are the logins the agent needs (AgentConfigInput.Credentials),
+    # with any entry of the old internal_tools.sandbox_credentials folded in.
+    credentials: CredentialRequirements
     permissions: Optional[AgentPermissions]
     hooks: List[LifecycleHookConfig]
     output_schema: Optional[Any]
     # ContentGuard is the agent's tool-result guard; absent is the
     # platform's mode.
     content_guard: Optional[ContentGuardConfig]
-    # APIScopes is the inference.sh access the sandboxes its
-    # sandbox_create makes get, cut to what the run can hand on. Absent:
-    # none.
+    # APIScopes is the agent's inference.sh access: what the sandboxes
+    # its sandbox_create makes get, and what a tool whose auth is the
+    # inference provider calls this API with, cut to what the run can
+    # hand on. Absent: none.
     api_scopes: List[Scope]
+    # Vault is the id of the agent's vault: a run of it by a member of the
+    # agent's team takes its logins and secrets from this vault alone (a
+    # provider it lacks is missing). Absent: none, the runner's own.
+    vault: Optional[str]
     # VisitorReads is the scope groups of the team's resources (knowledge,
     # files, artifacts, remotes) a visitor of an embed of this version can
     # have it read by id, beyond what it configures by name. Set when the
@@ -4904,6 +5591,10 @@ class BountyProgramDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False)
     # payment_method_required and no claim is recorded, so it can be retried
     # once a card is on file.
     requires_payment_method: bool
+    # RequiresReview holds each claim for staff approval: the claim is
+    # recorded as pending and pays only once approved. Off, every claim
+    # pays at once, including "text" and "none" proof that nothing checks.
+    requires_review: bool
     status: str
     notice_text: str
     notice_cooldown_hours: int
@@ -4919,6 +5610,12 @@ class BountySubmissionDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=Fal
     proof_ref: str
     agent: str
     source: str
+    # Status is granted (paid), pending (held for staff review, not paid
+    # yet) or rejected (reviewed and refused, never paid).
+    status: BountyClaimStatus
+    reviewed_by: str
+    reviewed_at: Optional[str]
+    review_note: str
 
 # ChatMessageDTO for API responses
 class ChatMessageDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -4953,6 +5650,9 @@ class CredentialDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     account_identifier: str
     account_name: str
     scopes: StringSlice
+    # ScopesUnconfirmed: Scopes are the ones asked for; the provider did
+    # not say which it granted (Credential.ScopesUnconfirmed).
+    scopes_unconfirmed: bool
     # AllowedScopes, on an OAuth app row (grant credentials), is every
     # scope a login through it may request; absent when any scope may be
     # (a team's own client by default). Never set on a login.
@@ -4962,11 +5662,20 @@ class CredentialDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     metadata: Dict[str, Any]
     is_primary: bool
     error_message: str
+    # Hosts are where the credential's keys go (CredentialHosts): copied
+    # from its auth provider when it was created, its owner's to change
+    # (PUT /credentials/{provider}/hosts). Absent on an OAuth app.
+    hosts: Optional[CredentialHosts]
     # Secrets are the secret rows linked to the credential (a key's values),
     # by row and key, never by value. Filled on the vault's api_key configs,
     # on a config's app when it is the caller's workspace's own (which of
     # its keys are set) and on the admin provider tree.
     secrets: List[CredentialSecretRef]
+    # Fields are the login's own settings (SecretFieldConfig.Login) as its
+    # provider reads them off the row, by field key: what the form that
+    # edits them starts from. Filled on a config's logins the caller's
+    # workspace holds; never on a managed view, never a secret.
+    fields: Dict[str, str]
 
 # EngineDTO is the full API response for an engine.
 class EngineDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5012,6 +5721,32 @@ class EntitlementRequestDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=F
     decided_by: str
     decided_at: Optional[str]
     note: str
+
+# ExecRunDTO is the API response for one command executed on a host. Output is
+# not here — it is read separately as ExecRunOutput events from LastSeq.
+class ExecRunDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
+    remote_id: str
+    command: str
+    args: List[str]
+    cwd: str
+    # Env names the variables the run was given (NAME, without =value).
+    # Their values are never returned.
+    env: List[str]
+    pty: bool
+    timeout_ms: int
+    status: ExecRunStatus
+    exit_code: Optional[int]
+    error: Optional[str]
+    timed_out: bool
+    started_at: Optional[str]
+    ended_at: Optional[str]
+    duration_ms: Optional[int]
+    requested_by: ExecRequestedBy
+    agent_run_id: Optional[str]
+    last_seq: int
+    # OutputTruncated: the run printed more than its output budget, and the
+    # chunks past it were not kept.
+    output_truncated: bool
 
 # FileDTO for API responses
 class FileDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5077,6 +5812,10 @@ class FormDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     schema: Any
     status: FormStatus
     submit_policy: FormSubmitPolicy
+    # NotifyOnSubmission emails the form's creator on each new submission;
+    # WeeklyDigest emails them a weekly summary. Both off by default.
+    notify_on_submission: bool
+    weekly_digest: bool
 
 # FormSubmissionDTO is one set of answers to a form.
 class FormSubmissionDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5096,7 +5835,9 @@ class SurveyResponseDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False
     source: str
     context: str
 
-# InstanceDTO is the API representation of a cloud instance.
+# InstanceDTO is the API representation of a cloud instance. It has no
+# launch_configuration and no envs: the boot script carries the engine's
+# enrollment token (models.ToInstanceDTO).
 class InstanceDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     cloud: InstanceCloudProvider
     name: str
@@ -5118,11 +5859,9 @@ class InstanceDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     volume_ids: List[str]
     tags: List[str]
     configuration: Any
-    launch_configuration: Any
     auto_delete: Any
     alert: Any
     volume_mount: Any
-    envs: Any
 
 # InstanceTypeDTO is the API representation of a cloud instance type.
 class InstanceTypeDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5156,6 +5895,15 @@ class InterruptDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     resolved_data: Any
     expires_at: Optional[str]
     meta: Any
+    # Origin is the sub-agent that asked, on an interrupt a sub-agent's run
+    # raised. Shown on an ancestor chat (its pending_interrupts), ChatID
+    # is the sub-agent's chat, not the one read.
+    origin: Optional[InterruptOrigin]
+    # Hold is what it does to the run of the chat it is read on while
+    # pending: "run" and that run waits for the answer, "none" and the run
+    # keeps working beside it. Empty on one raised before holds were
+    # stored.
+    hold: InterruptHold
 
 # SkillDTO for API responses (backward-compatible naming)
 class SkillDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5317,6 +6065,9 @@ class SandboxDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # drop it sooner when its host runs short of disk.
     disk_kept: bool
     disk_kept_until: Optional[str]
+    # KeepDisk: a stop keeps the disk (DiskKept). False: a stop drops it,
+    # and the next start begins on a new disk from the image.
+    keep_disk: bool
     # IdleTimeoutSeconds stops the running box this long after
     # LastActivityAt; 0 never does.
     idle_timeout_seconds: int
@@ -5324,9 +6075,15 @@ class SandboxDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # its box started, whichever is later.
     last_activity_at: Optional[str]
     # APIScopes are what the box may do with our API beyond running its
-    # remote: copied when it was made (CreateSandboxRequest.APIScopes, or
-    # its agent's), for its whole life. Absent or empty: nothing beyond the remote.
+    # remote, now: for a sandbox a person made, what its create asked
+    # (CreateSandboxRequest.APIScopes); for an agent's, what its run's
+    # agent version declares, cut to what the run's starter holds. Absent
+    # or empty: nothing beyond the remote.
     api_scopes: List[Scope]
+    # ImageManifest is what its box's image says it is (OS, user, sudo,
+    # tools and versions, what it leaves out), as the engine read it from
+    # the image; absent until a box of it has run on an engine that sends it.
+    image_manifest: Any
 
 # SecretDTO for API responses - VALUE IS NEVER EXPOSED
 class SecretDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5414,6 +6171,14 @@ class TaskDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     egress: Optional[TaskEgress]
     session_id: Optional[str]
     session_timeout: Optional[int]
+    # AffinityOwner is AffinityKey.Owner, set only on a dispatch.
+    affinity_owner: str
+    # IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
+    # dispatch.
+    isolation_key: str
+    # WorkerImage is TaskDispatchPayload.WorkerImage, set only on a
+    # dispatch.
+    worker_image: str
 
 class TelemetryReportDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     ip: str
@@ -5490,6 +6255,10 @@ class ChatDTO(BaseModelDTO, PermissionModelDTO, ProjectModelDTO, TypedDict, tota
     agent: Optional[AgentDTO]
     agent_version_id: Optional[str]
     agent_version: Optional[AgentVersionDTO]
+    # AgentDraftID is the chat's own draft of its agent, when its config
+    # was edited in the chat (PUT /chats/{id}/agent/config). The chat runs
+    # on the draft while AgentVersionID is the same id.
+    agent_draft_id: Optional[str]
     name: str
     description: str
     # ChatMessages is left out when the messages were not loaded. The chat
@@ -5510,6 +6279,9 @@ class ChatDTO(BaseModelDTO, PermissionModelDTO, ProjectModelDTO, TypedDict, tota
     # apps, else api, trigger, integration, openai_client, embed, hook,
     # subagent or branch. GET /chats filters on it.
     origin: ChatOrigin
+    # LastMessage is the start of the latest text a person or the agent
+    # wrote in the chat, for a chat list. Absent until the chat has one.
+    last_message: Optional[ChatLastMessageDTO]
 
 # Widget is an A2UI surface stored on a ToolInvocation.
 # Alias of shared.A2UISurface so the type generation pipeline picks it up.
@@ -5553,6 +6325,20 @@ class LLMInput(LLMSettings, TypedDict, total=False):
 # LLMDeltaEvent is a typed alias for backward compatibility.
 LLMDeltaEvent = DeltaEvent
 
+# OAuthAppDTO is one OAuth app a provider's logins can go through
+# (grant=credentials), as the caller sees it. DisplayName tells it apart
+# from the provider's other apps.
+class OAuthAppDTO(CredentialDTO, TypedDict, total=False):
+    # HookURL is where the app delivers its events; empty when the
+    # provider's apps deliver none.
+    hook_url: str
+    # Default: a connect that names no app goes through this one.
+    default: bool
+    # Usual: the owner's usual app for the provider (PUT
+    # /credentials/{provider}/app). Another app (POST
+    # /credentials/{provider}/apps) serves only a connect that names it.
+    usual: bool
+
 # ArtifactCommentThreadDTO is one thread: its root plus replies in order.
 class ArtifactCommentThreadDTO(CommentDTO, TypedDict, total=False):
     replies: List[CommentDTO]
@@ -5572,6 +6358,36 @@ class ToolAuthType(str, Enum):
     API_KEY = "api_key"
     # ToolAuthTypeBearer sends a vault secret as a bearer token.
     BEARER = "bearer"
+
+class AgentRequirementSourceKind(str, Enum):
+    # AgentRequirementFromAgent: the agent's own credentials (its
+    # sandboxes get them).
+    AGENT_REQUIREMENT_FROM_AGENT = "agent"
+    # AgentRequirementFromApp: an app tool's (or the core app's) version
+    # credentials: the pinned function's own list, else the app's.
+    AGENT_REQUIREMENT_FROM_APP = "app"
+    # AgentRequirementFromMCP: an MCP tool's server: the entry a call sends
+    # (the server's first).
+    AGENT_REQUIREMENT_FROM_MCP = "mcp"
+    # AgentRequirementFromHTTP: an HTTP or call tool whose auth is a
+    # credential.
+    AGENT_REQUIREMENT_FROM_HTTP = "http"
+
+class AgentRequirementStatus(str, Enum):
+    # AgentRequirementConnected: a login the caller's runs resolve (theirs,
+    # the team's, the org's or the platform's) covers it.
+    AGENT_REQUIREMENT_CONNECTED = "connected"
+    # AgentRequirementMissing: no usable login (none, disconnected,
+    # expired, or a key to add). Errors say what to do.
+    AGENT_REQUIREMENT_MISSING = "missing"
+    # AgentRequirementMissingScopes: a login is connected without some of
+    # the scopes. Errors name them.
+    AGENT_REQUIREMENT_MISSING_SCOPES = "missing_scopes"
+    # AgentRequirementUnknown: a capability the platform does not define.
+    AGENT_REQUIREMENT_UNKNOWN = "unknown"
+    # AgentRequirementNotGiven: every source is NotGiven; no login is
+    # given for it, so it is not checked.
+    AGENT_REQUIREMENT_NOT_GIVEN = "not_given"
 
 # API Key Scopes - hierarchical permission system.
 # Resource-level scopes (e.g., "agents") imply all action-level scopes (e.g., "agents:read").
@@ -5639,6 +6455,11 @@ class Scope(str, Enum):
     # Action-level scopes for Remotes
     REMOTES_READ = "remotes:read"
     REMOTES_WRITE = "remotes:write"
+    # ScopeRemotesExecute starts commands, terminals and agent sessions on
+    # a remote (drives it). remotes:write registers, connects and manages
+    # remotes, and implies it except in a list of remotes scopes alone (a
+    # daemon's key).
+    REMOTES_EXECUTE = "remotes:execute"
     # Action-level scopes for Sandboxes (managed boxes that run a remote)
     SANDBOXES_READ = "sandboxes:read"
     SANDBOXES_WRITE = "sandboxes:write"
@@ -5671,6 +6492,9 @@ class Scope(str, Enum):
     # chat's approval policy (allow every tool, skip hooks, allow rules).
     # Held only by the account holder's own sign-in.
     APPROVALS_WRITE = "approvals:write"
+    # ScopeApprovalsRead lists the approval requests the caller may answer
+    # and their history (GET /interrupts).
+    APPROVALS_READ = "approvals:read"
     # ScopeAdminRead views platform administration (/admin GET). Held
     # only by an admin's own sign-in; the route's admin gate decides
     # whether it carries power.
@@ -5726,6 +6550,11 @@ class ScopeCategory(str, Enum):
     WORKSPACE = "workspace"
     ACCOUNT = "account"
     PLATFORM = "platform"
+
+class BountyClaimStatus(str, Enum):
+    BOUNTY_CLAIM_GRANTED = "granted"
+    BOUNTY_CLAIM_PENDING = "pending"
+    BOUNTY_CLAIM_REJECTED = "rejected"
 
 class AlwaysAllowScope(str, Enum):
     # AlwaysAllowScopeExact: this call exactly (each piece of the command,
@@ -5793,6 +6622,13 @@ class EgressGrantSource(str, Enum):
     OWNER_APPROVAL = "owner_approval"
     CONNECTED_OFFER = "connected_offer"
     RECONNECT = "reconnect"
+    # EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+    # made already (POST /sandboxes/{id}/grants).
+    OWNER_ADDED = "owner_added"
+    # EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+    # the login (POST /sandboxes/{id}/grants/requests); allowed only once
+    # the owner approves.
+    BOX_REQUEST = "box_request"
 
 class EgressGrantReason(str, Enum):
     DECLINED = "declined"
@@ -5803,6 +6639,9 @@ class EgressGrantReason(str, Enum):
     SCOPES_MISSING = "scopes_missing"
     SCOPE_ENDED = "scope_ended"
     REVOKED_BY_OWNER = "revoked_by_owner"
+    # EgressGrantReasonRulesChanged: a secret's grant a rule allowed, whose
+    # owner's rules no longer allow it. The next use decides again.
+    RULES_CHANGED = "rules_changed"
 
 class EngineCapability(str, Enum):
     # EngineCapabilityEgressGateway: the engine runs its sandboxes behind
@@ -5870,6 +6709,53 @@ class EngineCapability(str, Enum):
     # whose environment carries its team's variables (INF-1345) is sent
     # only to an engine that has it.
     TASK_ENV = "task_env"
+    # EngineCapabilityEgressForms: the engine's gateway takes the forms a
+    # bound value goes by beyond a header or a query parameter: in a
+    # request body (BoundForm.Body) and as a token it signs with the value
+    # (BoundForm.JWT, HS256). A binding in such a form is sent to no other
+    # engine (EngineCapabilities.Takes), and a task that may get one
+    # requires it (Task.Requires).
+    EGRESS_FORMS = "egress_forms"
+    # EngineCapabilityEgressH2: the engine's gateway speaks HTTP/2 with a
+    # sandbox whose TLS it terminates and with the bound host, so a client
+    # that speaks nothing else (gRPC) gets its bound value placed. A task
+    # given a key of a provider used over HTTP/2 (BoundKey.H2) requires it
+    # (Task.Requires): on any other engine the client could not connect.
+    EGRESS_H2 = "egress_h2"
+    # EngineCapabilityEgressHostSuffix: the engine's gateway reads a bound
+    # host that begins with a dot (".example.com") as every host under
+    # that domain (models.HostBoundAt). Any other engine would read the
+    # entry as a name no host has: it is sent none
+    # (EngineCapabilities.Takes), and a task that may get one requires it.
+    EGRESS_HOST_SUFFIX = "egress_host_suffix"
+    # EngineCapabilityEgressHostAny: the engine's gateway reads a binding
+    # whose hosts are BoundHostAny as one for any host, asked about per
+    # host: it is sent pending, and the API gives its value toward a host
+    # only when the egress decision allows it there. Any other engine is
+    # sent none (EngineCapabilities.Takes), and a task that may get one
+    # requires it.
+    EGRESS_HOST_ANY = "egress_host_any"
+    # EngineCapabilityEgressGrantPush: the engine takes egress_grant
+    # (WsEgressGrantPayload): pending bindings added to a running
+    # sandbox's box at once, as a lookup answer's are, its lookup memo for
+    # their hosts forgotten. Any other engine gets them at the box's next
+    # lookup or start.
+    EGRESS_GRANT_PUSH = "egress_grant_push"
+    # EngineCapabilityEgressPlaceholders: the engine's gateway puts a
+    # managed sandbox's binding in force with the placeholder the API
+    # sends (BoundSecret.Placeholder) and refuses a malformed one. Only a
+    # sandbox on such an engine is given its placeholders after start
+    # (remote_exec Env, GET /sandboxes/{id}/env): any other engine makes
+    # its own, which the API does not know.
+    EGRESS_PLACEHOLDERS = "egress_placeholders"
+    # EngineCapabilityIsolationKey: the engine gives a task dispatched with
+    # an isolation key (TaskDispatchPayload.IsolationKey) writable app dirs
+    # and caches of that key's own, and the app's code and installed
+    # packages read-only, so code the caller supplies cannot change what
+    # another key's runs load. A task of a version that runs its caller's
+    # code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
+    # other engine would give it the app's shared dirs.
+    ISOLATION_KEY = "isolation_key"
 
 # MaxOvercommit and MaxCPUSlots bound what EngineCapacityPolicy may say.
 class EngineCapacityLimit(IntEnum):
@@ -5909,6 +6795,13 @@ class ErrorCode(str, Enum):
     # ErrorCodeInOtherWorkspace: the resource lives in another workspace
     # the caller belongs to and could open there (InOtherWorkspaceMeta).
     IN_OTHER_WORKSPACE = "in_other_workspace"
+    # ErrorCodeStaffViewAvailable (403): a platform admin read a row of a
+    # team they are not in, without the platform power that would have let
+    # them (it timed out, or was dropped to open user content). Anyone else
+    # gets the not found. The client offers to view as the team
+    # (StaffViewAvailableMeta): a recorded reason and the impersonation
+    # grant, then the request again.
+    STAFF_VIEW_AVAILABLE = "staff_view_available"
     # ErrorCodeVisibilityNotAllowed (400): the resource cannot take the
     # visibility asked for (models.VisibilityDeclarer): a task, a flow run
     # or an engine is private or team, never org, public or unlisted.
@@ -5926,6 +6819,10 @@ class ErrorCode(str, Enum):
     # the account.
     ACCOUNT_DEACTIVATED = "account_deactivated"
     ACCOUNT_BANNED = "account_banned"
+    # ErrorCodeSSORequired (403): the account's organization enforces its
+    # SAML single sign-on, so a sign-in by any other method (magic link,
+    # OAuth) is refused. Sign in through the organization's SSO.
+    SSO_REQUIRED = "sso_required"
     # ErrorCodePublishQuarantined (403): the account may not make the row
     # public or unlisted yet: it is new (younger than 72 hours), its email
     # is not verified, or it is flagged (abuse.CheckPublish). Meta is
@@ -5959,7 +6856,18 @@ class ErrorCode(str, Enum):
     # team they are not a member of without a live impersonation grant.
     # Clients stop viewing as the team on it.
     IMPERSONATION_REASON_REQUIRED = "impersonation_reason_required"
+    # ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+    # of its person's workspaces (X-Team-ID) named one they may not act as:
+    # not a member, removed, or the workspace archived or suspended. The
+    # token itself stands; a client goes back to a workspace it lists (GET
+    # /teams), or sends no X-Team-ID for the one it signed in to.
+    WORKSPACE_NOT_MEMBER = "workspace_not_member"
     MCP_AUTH_EXPIRED = "mcp_auth_expired"
+    # ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
+    # its login for want of a scope (RFC 6750 insufficient_scope). The
+    # meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
+    # them to the login (POST /credentials/{provider}/scopes) mends it.
+    MCP_INSUFFICIENT_SCOPE = "mcp_insufficient_scope"
     # Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
     # platform admin's credential that carries no admin power reached an
     # admin route; a CLI login gets it by elevating. CLISessionRequired
@@ -6013,6 +6921,10 @@ class ErrorCode(str, Enum):
     # one, or a free app run without a balance. Meta is
     # PaymentMethodRequiredMeta; clients send the user to BillingPage.
     PAYMENT_METHOD_REQUIRED = "payment_method_required"
+    # ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+    # charge of a saved card; the message is its reason. Not a 402: the
+    # caller is not asked to pay first.
+    PAYMENT_DECLINED = "payment_declined"
     # Form submissions (409): the form is not open, or its submit policy
     # already holds the caller's submission.
     FORM_CLOSED = "form_closed"
@@ -6027,6 +6939,14 @@ class ErrorCode(str, Enum):
     # already has an open request for it.
     ALREADY_ENTITLED = "already_entitled"
     REQUEST_OPEN = "request_open"
+    # ErrorCodeNothingToInvoice (409): a usage invoice was asked for a payer
+    # that owes nothing beyond its open invoices (GET /admin/invoices/preview
+    # shows the due amount).
+    NOTHING_TO_INVOICE = "nothing_to_invoice"
+    # ErrorCodeNothingToGrant (400): a scope grant (POST /device/auth/grant,
+    # POST /apikeys/{id}/scopes) asked only for scopes the credential
+    # already holds.
+    NOTHING_TO_GRANT = "nothing_to_grant"
     # Authorization codes (device sign-in, admin elevation) (400): the code
     # is unknown, already approved or denied, or past its expiry.
     INVALID_CODE = "invalid_code"
@@ -6044,6 +6964,10 @@ class ErrorCode(str, Enum):
     # so a caller who does not own it is not served it. One answer whatever
     # took it down.
     LISTING_NOT_LIVE = "listing_not_live"
+    # VersionNotReviewed (403): the caller named a version (a pin) of an
+    # app, agent or skill listed in the store that store review did not
+    # pass, and does not own it. Pin a reviewed version or @live.
+    VERSION_NOT_REVIEWED = "version_not_reviewed"
     APP_MAINTENANCE = "app_maintenance"
     INVALID_TRANSITION = "invalid_transition"
     # Maintenance (503, Retry-After): the platform is draining for
@@ -6138,6 +7062,10 @@ class RequirementType(str, Enum):
     # RequirementTypeVariable: an environment variable the app declares
     # under vars: that the team has not set and the app gives no default.
     VARIABLE = "variable"
+    # RequirementTypeNotGranted: asked with a sandbox's own token, the
+    # sandbox's owner has the login but has not added it to this sandbox
+    # (its egress grants). The box asks for it (SetupActionRequestGrant).
+    NOT_GRANTED = "not_granted"
 
 class SetupActionType(str, Enum):
     SETUP_ACTION_ADD_SECRET = "add_secret"
@@ -6146,6 +7074,14 @@ class SetupActionType(str, Enum):
     # SetupActionAddVariable: set the team's variable RequirementError.Key
     # (PUT /variables/{key}).
     SETUP_ACTION_ADD_VARIABLE = "add_variable"
+    # SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+    # login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+    # sandbox credentials request <provider>).
+    SETUP_ACTION_REQUEST_GRANT = "request_grant"
+    # SetupActionUpgradePlan: the requirement is met on a higher plan
+    # (Resource names the plan feature, e.g. feature:byok). The web app
+    # opens its upgrade dialog for Resource.
+    SETUP_ACTION_UPGRADE_PLAN = "upgrade_plan"
 
 class SandboxStatus(str, Enum):
     PENDING = "pending"
@@ -6245,6 +7181,22 @@ class A2UIComponentType(str, Enum):
     # sandboxed HTML document the host feeds the tool's input and result over
     # postMessage, and whose tools/call requests it proxies to the server.
     A2UI_MCP_APP = "McpApp"
+
+class AgentJobKind(str, Enum):
+    # AgentJobKindAgent is a sub-agent: the job's resource is its sub-chat.
+    AGENT = "agent"
+    # AgentJobKindApp is an app run: the job's resource is its task.
+    APP = "app"
+    # AgentJobKindExec is a command on a remote: the job's resource is its
+    # exec run.
+    EXEC = "exec"
+
+class AgentJobStatus(str, Enum):
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
 
 class DeadRunReason(str, Enum):
     # DeadRunReasonModelStoppedEarly: the agent owes its output through
@@ -6353,9 +7305,18 @@ class AuthMethodAPIKeyIn(str, Enum):
     HEADER = "header"
     QUERY = "query"
 
+# AuthMethodTransportH2 is HTTP/2: gRPC, or an API that takes nothing
+# else.
+class AuthMethodTransport(str, Enum):
+    H2 = "h2"
+
 class AuthMethodHTTPScheme(str, Enum):
     AUTH_METHOD_HTTP_BEARER = "bearer"
     AUTH_METHOD_HTTP_BASIC = "basic"
+
+# AuthMethodJWTHS256 is HMAC-SHA256 keyed by the signing field's value.
+class AuthMethodJWTAlg(str, Enum):
+    AUTH_METHOD_JWTHS256 = "HS256"
 
 class AuthMethodClientAuth(str, Enum):
     # AuthMethodClientAuthBasic sends them as an HTTP Basic Authorization
@@ -6388,6 +7349,14 @@ class AuthMethodRevokeStyle(str, Enum):
     AUTH_METHOD_REVOKE_BEARER = "bearer"
     AUTH_METHOD_REVOKE_QUERY = "query"
     AUTH_METHOD_REVOKE_FORM = "form"
+
+class AuthMethodLookupToken(str, Enum):
+    BEARER = "bearer"
+    BARE = "bare"
+    O_AUTH = "oauth"
+    # AuthMethodLookupTokenPath is bearer, and the token as the URL's last
+    # path segment (HubSpot's /oauth/v1/access-tokens/<token>).
+    PATH = "path"
 
 class Visibility(str, Enum):
     PRIVATE = "private"
@@ -6605,6 +7574,21 @@ class WorkerKind(str, Enum):
     SLOT = ""
     APP = "app"
 
+class ExecRunStatus(str, Enum):
+    # ExecRunStatusQueued: created and waiting for one of its remote's
+    # running slots (execrun.MaxRunning).
+    QUEUED = "queued"
+    PENDING = "pending"
+    RUNNING = "running"
+    EXITED = "exited"
+    KILLED = "killed"
+    DENIED = "denied"
+
+class ExecRequestedBy(str, Enum):
+    LOOP = "loop"
+    AGENT = "agent"
+    USER = "user"
+
 class FlowRunStatus(IntEnum):
     UNKNOWN = 0
     PENDING = 1
@@ -6654,6 +7638,7 @@ class ResourceType(str, Enum):
     KNOWLEDGE = "knowledge"
     APP = "app"
     AGENT = "agent"
+    ARTIFACT = "artifact"
 
 class GraphEdgeType(str, Enum):
     DEPENDENCY = "dependency"
@@ -6667,14 +7652,46 @@ class GraphEdgeType(str, Enum):
     SUPERSEDES = "supersedes"
     INPUT = "input"
     OUTPUT = "output"
+    RUNS_ON = "runs_on"
 
 # InterruptResourceTurn is an interrupt that holds a run's next turn before
 # its model call, with nothing in flight; its ResourceID is the run's. An
 # allow starts the turn, a deny ends the run.
 class InterruptResourceType(str, Enum):
     INTERRUPT_RESOURCE_TURN = "turn"
+    # InterruptResourceSecretSend is a request to send a secret to a host its
+    # owner has not approved (INF-1404). Its ResourceID is "<secret ref>|<host>",
+    # one pending per pair; its reason is InterruptReasonEgressLogin and its
+    # meta an EgressLoginAskMeta naming the Secret and the Approver. It may
+    # have no run and no chat (run_id, chat_id ""), and holds no run
+    # (InterruptHoldNone): it is its owner's question, open for every run
+    # that sends the secret there.
+    INTERRUPT_RESOURCE_SECRET_SEND = "secret_send"
+    # InterruptResourceSandboxLogin asks a sandbox's owner whether its box
+    # gets one of their logins, when no agent's call runs there to ask on (a
+    # sandbox made with belt or an SDK): on first use of a login its
+    # credentials list as ask, or when the box asks for one
+    # (POST /sandboxes/{id}/grants/requests). Its ResourceID is
+    # "<sandbox id>|<provider>" (SandboxLoginResourceID), one pending per
+    # pair; its reason is InterruptReasonEgressLogin, its meta an
+    # EgressLoginAskMeta naming the owner as Approver. It has no run and no
+    # chat: the owner is notified and emailed. Allow gives the login to the
+    # sandbox, deny declines it for the sandbox's life.
+    INTERRUPT_RESOURCE_SANDBOX_LOGIN = "sandbox_login"
     INTERRUPT_RESOURCE_TOOL_INVOCATION = "tool_invocation"
     INTERRUPT_RESOURCE_HOOK_EVENT = "hook_event"
+
+class InterruptHold(str, Enum):
+    # InterruptHoldRun, the default: the run waits for the answer. No turn
+    # of the run starts while it is pending, whatever is sent to the chat
+    # meanwhile is queued behind the run, and the interrupt ends with the
+    # run.
+    RUN = "run"
+    # InterruptHoldNone: the run keeps working beside it, and it stays
+    # open when the run ends, for whoever answers it and whichever run
+    # asks next. For a question that is not the run's person's to answer
+    # (a secret send its owner is asked about), or that nobody watches.
+    NONE = "none"
 
 # InterruptReasonWait is a tool call the agent made to wait: the run is
 # paused until the interrupt's deadline, when the expiry sweep settles it
@@ -6686,10 +7703,30 @@ class InterruptReason(str, Enum):
     # owner's logins, on the tool call running there (a remote_exec) when the
     # box first reaches the login's host (INF-1173). Its resource is that call
     # (InterruptResourceToolInvocation), which keeps running: the engine holds
-    # the request until the answer, and asks for it again
-    # (POST /engines/{id}/egress/resolve). Allow gives the login, deny or no
-    # answer in time refuses it for the sandbox. Meta is EgressLoginAskMeta.
+    # the request for a while, and asks for the answer again
+    # (POST /engines/{id}/egress/resolve); past that the request is refused
+    # and the call ends. The question holds its run (InterruptHoldRun): the
+    # next turn waits for the answer and starts with it. Allow gives the
+    # login, deny refuses it for the sandbox. Meta is EgressLoginAskMeta.
     EGRESS_LOGIN = "egress_login"
+    # InterruptReasonRunScope asks the person who started an agent run to let
+    # it use one of their inference.sh scopes its token does not hold
+    # (AgentRunService.GrantScope): the run's tool called this API as the run
+    # (the inference provider) and was refused for a scope its agent version
+    # declares and its starter did not hand on. Its resource is that tool call
+    # (InterruptResourceToolInvocation), which stays in progress while the
+    # question holds its run: it is no approval of the call, and nothing that
+    # answers one answers it. An allow, the starter's alone and taking a
+    # step-up from their browser sign-in (StepUpRunScopeGrant), grants the
+    # scope to that run until it ends and sends the call again; a deny, or
+    # nobody answering, fails the call, and the run does not ask for that
+    # scope again. Meta is RunScopeAskMeta.
+    RUN_SCOPE = "run_scope"
+    # InterruptReasonSubagent is a run's reason, never an interrupt's: the run
+    # waits on a question one of its sub-agents' runs asked, shown on its chat
+    # through an interrupt surface (INF-1291). The run's interrupt meta is
+    # SubagentWaitMeta.
+    SUBAGENT = "subagent"
     TOOL_APPROVAL = "tool_approval"
     CLIENT_TOOL = "client_tool"
     WIDGET = "widget"
@@ -6861,18 +7898,33 @@ class StepUpAction(str, Enum):
     # StepUpSecretReveal: read a stored secret's value or a webhook signing
     # secret, or generate a new signing secret (target: the request).
     STEP_UP_SECRET_REVEAL = "secret_reveal"
-    # StepUpAdminSession: open the staff browser session's ten-minute admin
-    # action window, inside which admin writes pass.
+    # StepUpAdminSession: open the staff browser session's admin action
+    # window (admin.session.action_window, fifteen minutes), inside which
+    # admin writes pass. Any authenticator proof of the session opens it
+    # too, so it is asked only once the window has closed.
     STEP_UP_ADMIN_SESSION = "admin_session"
-    # StepUpAdminSensitive: one sensitive admin action, every time, window
-    # or not (impersonation, revealing a setting's secret, a device
-    # identity, exporting voucher codes). Target: the request.
+    # StepUpAdminSensitive: a sensitive admin action (impersonation, a ban,
+    # revealing a setting's secret, a device identity, exporting voucher
+    # codes, a role change). Viewing as a team and a ban or unban are
+    # answered without asking by the admin action window while the session
+    # holds platform power from the same client (auth.staffWindowCovers);
+    # the rest ask every time. Target: the request.
     STEP_UP_ADMIN_SENSITIVE = "admin_sensitive"
     # StepUpTeamMemberChange: add someone to a team, invite them, or change
     # a member's role (target: team|email or user|role).
     STEP_UP_TEAM_MEMBER_CHANGE = "team_member_change"
     # StepUpTeamSSOChange: change who can enter a team through SSO.
     STEP_UP_TEAM_SSO_CHANGE = "team_sso_change"
+    # StepUpRunScopeGrant: let an agent run the person started use one of
+    # their scopes it was not started with, until it ends (target:
+    # run|scope).
+    STEP_UP_RUN_SCOPE_GRANT = "run_scope_grant"
+    # StepUpScopeGrantApprove: approve a scope grant of one of the
+    # person's CLI logins, adding scopes to it (target: code|scopes).
+    STEP_UP_SCOPE_GRANT_APPROVE = "scope_grant_approve"
+    # StepUpAPIKeyScopeGrant: add scopes to an API key (target:
+    # key|scopes).
+    STEP_UP_API_KEY_SCOPE_GRANT = "apikey_scope_grant"
 
 class TeamMemberAddOutcome(str, Enum):
     # TeamMemberAddAdded: the team's org owns the account (it manages it,
@@ -7024,7 +8076,6 @@ class ContentRating(str, Enum):
 # Credential.Provider is a plain string; cast with string(...) when assigning.
 class CredentialProvider(str, Enum):
     GOOGLE = "google"
-    GOOGLE_SA = "google-sa"
     SLACK = "slack"
     NOTION = "notion"
     GIT_HUB = "github"
@@ -7035,6 +8086,10 @@ class CredentialProvider(str, Enum):
     DISCORD = "discord"
     GCP = "gcp"
     REDDIT = "reddit"
+    # CredentialProviderInference is this API itself: nobody connects it
+    # and nothing is stored for it. An agent's call tool that names it
+    # calls the API as the run it is called in (authmethod.RunLogin).
+    INFERENCE = "inference"
 
 class CredentialType(str, Enum):
     O_AUTH = "oauth"
@@ -7087,6 +8142,7 @@ class NotificationType(str, Enum):
     AUTO_RECHARGE = "auto_recharge"
     PAYMENT_SUCCESS = "payment_success"
     PAYMENT_FAILED = "payment_failed"
+    PAYMENT_INCOMPLETE = "payment_incomplete"
     USAGE_SUMMARY = "usage_summary"
     SPENDING_LIMIT = "spending_limit"
     INVOICE = "invoice"
@@ -7096,6 +8152,7 @@ class NotificationType(str, Enum):
     SUBSCRIPTION_CANCELED = "subscription_canceled"
     SUBSCRIPTION_PAYMENT_FAILED = "subscription_payment_failed"
     SUBSCRIPTION_TRIAL_ENDING = "subscription_trial_ending"
+    PAYMENT_DUE = "payment_due"
     # Account notifications
     WELCOME = "welcome"
     WELCOME_AGENTS = "welcome_agents"
@@ -7119,6 +8176,11 @@ class NotificationType(str, Enum):
     TEAM_INVITE = "team_invite"
     # An admin decided the team's entitlement request
     ENTITLEMENT_REQUEST = "entitlement_request"
+    # A request waits for the recipient's approval (an interrupt with no chat)
+    APPROVAL_REQUEST = "approval_request"
+    # Form notifications, to a form's owner when the form asks for them
+    FORM_SUBMISSION = "form_submission"
+    FORM_DIGEST = "form_digest"
 
 class NotificationStatus(str, Enum):
     PENDING = "pending"
@@ -7290,6 +8352,9 @@ class TeamCapability(str, Enum):
     MANAGE_VAULT = "manage_vault"
     VIEW_BILLING = "view_billing"
     MANAGE_BILLING = "manage_billing"
+    # RentEngines: renting a cloud engine, and extending a rental, which
+    # debit the team's balance for up to the rental's whole span.
+    RENT_ENGINES = "rent_engines"
     VIEW_POLICY = "view_policy"
     MANAGE_POLICY = "manage_policy"
     MANAGE_ORG = "manage_org"
