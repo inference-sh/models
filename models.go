@@ -11076,13 +11076,13 @@ const (
 )
 
 // AgentJobStatus is where a background job stands. A job starts running and
-// ends once, in one of the other four.
+// ends once, in one of the others.
 type AgentJobStatus string
 
 // IsTerminal reports whether the job has ended.
 func (s AgentJobStatus) IsTerminal() bool {
 	switch s {
-	case AgentJobStatusCompleted, AgentJobStatusFailed, AgentJobStatusCancelled, AgentJobStatusTimedOut:
+	case AgentJobStatusCompleted, AgentJobStatusPartial, AgentJobStatusFailed, AgentJobStatusCancelled, AgentJobStatusTimedOut:
 		return true
 	}
 	return false
@@ -11094,6 +11094,8 @@ func (s AgentJobStatus) Background() BackgroundStatus {
 	switch s {
 	case AgentJobStatusCompleted:
 		return BackgroundCompleted
+	case AgentJobStatusPartial:
+		return BackgroundPartial
 	case AgentJobStatusFailed:
 		return BackgroundFailed
 	case AgentJobStatusCancelled:
@@ -11107,10 +11109,19 @@ func (s AgentJobStatus) Background() BackgroundStatus {
 const (
 	AgentJobStatusRunning   AgentJobStatus = "running"
 	AgentJobStatusCompleted AgentJobStatus = "completed"
+	// AgentJobStatusPartial: the sub-agent reported back that it did part
+	// of what it was asked (finish with status partial).
+	AgentJobStatusPartial   AgentJobStatus = "partial"
 	AgentJobStatusFailed    AgentJobStatus = "failed"
 	AgentJobStatusCancelled AgentJobStatus = "cancelled"
 	AgentJobStatusTimedOut  AgentJobStatus = "timed_out"
 )
+
+// BackgroundPartial is background work that ended having done part of what
+// it was asked: a sub-agent job that reported partial success. The protocol's
+// statuses (BackgroundCompleted and the rest) have no such end; only a job's
+// background event carries it.
+const BackgroundPartial BackgroundStatus = "partial"
 
 // --------------------
 // source: agent_run_dead.go
@@ -12341,6 +12352,8 @@ type ChatBackgroundEvent struct {
 	// started here (models.AgentJob), not work a harness left running;
 	// TaskID then carries the same id.
 	AgentJobID string `json:"agent_job_id,omitempty"`
+	// AgentJobKind is what the job wrapped, set with AgentJobID.
+	AgentJobKind AgentJobKind `json:"agent_job_kind,omitempty"`
 }
 
 // RunEndReason is why a run that completed ended the way it did, when its
