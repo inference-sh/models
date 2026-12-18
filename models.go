@@ -548,6 +548,43 @@ type CoreAppConfigInput struct {
 }
 
 // --------------------
+// source: agent_job.go
+// --------------------
+
+// AgentJobDTO is a background job of a chat as the app shows it: work the
+// chat's agent started and no longer waits on (GET /chats/{id}/agent-jobs,
+// POST /agent-jobs/{id}/stop). It carries no result: that reaches the chat
+// as a message when the job ends.
+type AgentJobDTO struct {
+	ID string `json:"id"`
+	// ShortID is the id the agent knows the job by: what its tool calls
+	// return and take as agent_job_id.
+	ShortID string `json:"short_id"`
+	// ChatID is the chat that started the job and receives its result.
+	ChatID string         `json:"chat_id"`
+	Kind   AgentJobKind   `json:"kind"`
+	Status AgentJobStatus `json:"status"`
+	// Description is what the job is doing, on one line.
+	Description string `json:"description"`
+	// ResourceID is what the job wraps, by ResourceType: an agent job's
+	// sub-chat ("chat"), an app job's task ("task"), an exec job's exec
+	// run ("exec_run").
+	ResourceID   string `json:"resource_id"`
+	ResourceType string `json:"resource_type"`
+	// ToolInvocationID is the tool call that started the job.
+	ToolInvocationID string     `json:"tool_invocation_id"`
+	StartedAt        time.Time  `json:"started_at"`
+	EndedAt          *time.Time `json:"ended_at"`
+}
+
+// AgentJobsResponse is GET /chats/{id}/agent-jobs: the chat's background
+// jobs, the running ones first and the newest first within each, the first
+// fifty.
+type AgentJobsResponse struct {
+	Jobs []AgentJobDTO `json:"jobs"`
+}
+
+// --------------------
 // source: agent_requirements.go
 // --------------------
 
@@ -4762,7 +4799,13 @@ const (
 	// team they are not a member of without a live impersonation grant.
 	// Clients stop viewing as the team on it.
 	ErrorCodeImpersonationReasonRequired ErrorCode = "impersonation_reason_required"
-	ErrorCodeMCPAuthExpired              ErrorCode = "mcp_auth_expired"
+	// ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+	// of its person's workspaces (X-Team-ID) named one they may not act as:
+	// not a member, removed, or the workspace archived or suspended. The
+	// token itself stands; a client goes back to a workspace it lists (GET
+	// /teams), or sends no X-Team-ID for the one it signed in to.
+	ErrorCodeWorkspaceNotMember ErrorCode = "workspace_not_member"
+	ErrorCodeMCPAuthExpired     ErrorCode = "mcp_auth_expired"
 	// ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
 	// its login for want of a scope (RFC 6750 insufficient_scope). The
 	// meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
@@ -6983,6 +7026,18 @@ type OAuthAuthorizeInfoResponse struct {
 	// page shows those as already granted and the rest as new. Empty for a
 	// client with no live grant.
 	AlreadyGranted []Scope `json:"already_granted,omitempty"`
+	// AllWorkspaces: the client is one of the platform's own apps whose
+	// token may act in every workspace the person belongs to, picked per
+	// request (X-Team-ID). The workspace picked on the consent page is the
+	// one it starts in. The consent page says so.
+	AllWorkspaces bool `json:"all_workspaces,omitempty"`
+	// AppAttested: this browser holds an authorize request for this client,
+	// redirect_uri, code_challenge and scope (all four query parameters)
+	// that the app proved with App Attest at GET /oauth/authorize. The
+	// consent page approves it without asking: its form posts the request
+	// as it came (the scope query parameter, the workspace it named) and
+	// the approval takes no step-up. Absent for any other request.
+	AppAttested bool `json:"app_attested,omitempty"`
 }
 
 // OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -7921,6 +7976,10 @@ type SDKTypes struct {
 	_skillStoreListing  SkillStoreListingDTO
 	_instanceType       InstanceTypeDTO
 	_instancePriceHist  InstancePriceHistoryPointDTO
+	// A chat's background jobs (GET /chats/{id}/agent-jobs, POST
+	// /agent-jobs/{id}/stop)
+	_agentJob  AgentJobDTO
+	_agentJobs AgentJobsResponse
 	// Auth/keys
 	_apiKeyDTO      ApiKeyDTO
 	_createApiKey   CreateApiKeyRequest
@@ -10997,6 +11056,61 @@ func (s *A2UISurface) RootComponent() *A2UIComponent {
 	}
 	return nil
 }
+
+// --------------------
+// source: agent_job.go
+// --------------------
+
+// AgentJobKind is what a background job wraps: the run it started and no
+// longer waits on.
+type AgentJobKind string
+
+const (
+	// AgentJobKindAgent is a sub-agent: the job's resource is its sub-chat.
+	AgentJobKindAgent AgentJobKind = "agent"
+	// AgentJobKindApp is an app run: the job's resource is its task.
+	AgentJobKindApp AgentJobKind = "app"
+	// AgentJobKindExec is a command on a remote: the job's resource is its
+	// exec run.
+	AgentJobKindExec AgentJobKind = "exec"
+)
+
+// AgentJobStatus is where a background job stands. A job starts running and
+// ends once, in one of the other four.
+type AgentJobStatus string
+
+// IsTerminal reports whether the job has ended.
+func (s AgentJobStatus) IsTerminal() bool {
+	switch s {
+	case AgentJobStatusCompleted, AgentJobStatusFailed, AgentJobStatusCancelled, AgentJobStatusTimedOut:
+		return true
+	}
+	return false
+}
+
+// Background is how the job ended, as the chat's background event carries
+// it (ChatBackgroundEvent.Status); empty while it runs.
+func (s AgentJobStatus) Background() BackgroundStatus {
+	switch s {
+	case AgentJobStatusCompleted:
+		return BackgroundCompleted
+	case AgentJobStatusFailed:
+		return BackgroundFailed
+	case AgentJobStatusCancelled:
+		return BackgroundCancelled
+	case AgentJobStatusTimedOut:
+		return BackgroundTimedOut
+	}
+	return ""
+}
+
+const (
+	AgentJobStatusRunning   AgentJobStatus = "running"
+	AgentJobStatusCompleted AgentJobStatus = "completed"
+	AgentJobStatusFailed    AgentJobStatus = "failed"
+	AgentJobStatusCancelled AgentJobStatus = "cancelled"
+	AgentJobStatusTimedOut  AgentJobStatus = "timed_out"
+)
 
 // --------------------
 // source: agent_run_dead.go

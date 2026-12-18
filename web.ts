@@ -6705,6 +6705,7 @@ export type ErrorCode =
   | "insufficient_scope"
   | "invalid_scope"
   | "impersonation_reason_required"
+  | "workspace_not_member"
   | "mcp_auth_expired"
   | "mcp_insufficient_scope"
   | "admin_session_required"
@@ -6882,6 +6883,14 @@ export const ErrorCodeInvalidScope: ErrorCode = "invalid_scope";
  * Clients stop viewing as the team on it.
  */
 export const ErrorCodeImpersonationReasonRequired: ErrorCode = "impersonation_reason_required";
+/**
+ * ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+ * of its person's workspaces (X-Team-ID) named one they may not act as:
+ * not a member, removed, or the workspace archived or suspended. The
+ * token itself stands; a client goes back to a workspace it lists (GET
+ * /teams), or sends no X-Team-ID for the one it signed in to.
+ */
+export const ErrorCodeWorkspaceNotMember: ErrorCode = "workspace_not_member";
 export const ErrorCodeMCPAuthExpired: ErrorCode = "mcp_auth_expired";
 /**
  * ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
@@ -9934,6 +9943,22 @@ export interface OAuthAuthorizeInfoResponse {
    * client with no live grant.
    */
   already_granted?: Scope[];
+  /**
+   * AllWorkspaces: the client is one of the platform's own apps whose
+   * token may act in every workspace the person belongs to, picked per
+   * request (X-Team-ID). The workspace picked on the consent page is the
+   * one it starts in. The consent page says so.
+   */
+  all_workspaces?: boolean;
+  /**
+   * AppAttested: this browser holds an authorize request for this client,
+   * redirect_uri, code_challenge and scope (all four query parameters)
+   * that the app proved with App Attest at GET /oauth/authorize. The
+   * consent page approves it without asking: its form posts the request
+   * as it came (the scope query parameter, the workspace it named) and
+   * the approval takes no step-up. Absent for any other request.
+   */
+  app_attested?: boolean;
 }
 /**
  * OAuthApproveRequest is the request body for POST /oauth/authorize/approve.
@@ -13561,6 +13586,22 @@ export interface TriggerDTO extends BaseModelDTO, PermissionModelDTO, ProjectMod
    * with POST /triggers/{id}/webhook-secret.
    */
   has_webhook_secret: boolean;
+  /**
+   * ConsecutiveFailures counts the runs that failed since the last one
+   * that succeeded; FailingSince is when the first of them failed, and
+   * LastError what the latest said. A run its filters turned away
+   * changes none of them; one that succeeds clears them.
+   */
+  consecutive_failures: number /* int */;
+  failing_since?: string /* RFC3339 */;
+  last_error?: string;
+  /**
+   * PausedAt is when the platform switched the trigger off itself, and
+   * PauseReason why: enabled is false. Switching it back on (PATCH
+   * enabled true) clears both and the failure count.
+   */
+  paused_at?: string /* RFC3339 */;
+  pause_reason?: TriggerPauseReason;
 }
 /**
  * TriggerFireDTO for API responses — a single trigger execution record.
@@ -17825,6 +17866,12 @@ export type TriggerFireStatus = "success" | "error" | "filtered";
 export const TriggerFireStatusSuccess: TriggerFireStatus = "success";
 export const TriggerFireStatusError: TriggerFireStatus = "error";
 export const TriggerFireStatusFiltered: TriggerFireStatus = "filtered";
+/**
+ * TriggerPauseReason is why the platform switched a trigger off itself.
+ * Empty: it did not (on, or switched off by a person).
+ */
+export type TriggerPauseReason = "repeated_failures";
+export const TriggerPauseRepeatedFailures: TriggerPauseReason = "repeated_failures";
 export interface TriggerFilterRule {
   field: string;
   operator: string;
