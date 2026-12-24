@@ -130,18 +130,30 @@ type InternalToolsConfig struct {
 	Meta        *bool `json:"meta,omitempty" yaml:"meta,omitempty"`
 	Artifact    *bool `json:"artifact,omitempty" yaml:"artifact,omitempty"`
 	Agent       *bool `json:"agent,omitempty" yaml:"agent,omitempty"`
-	Remote      *bool `json:"remote,omitempty" yaml:"remote,omitempty"`
-	Knowledge   *bool `json:"knowledge,omitempty" yaml:"knowledge,omitempty"`
-	Wait        *bool `json:"wait,omitempty" yaml:"wait,omitempty"`
+	// Remote offers remote_list, remote_exec and the remote file tools
+	// (remote_read, remote_write, remote_edit, remote_glob, remote_grep) on
+	// the user's remotes and sandboxes. Opt-in.
+	Remote *bool `json:"remote,omitempty" yaml:"remote,omitempty"`
+	// Sandbox offers the sandbox tools: sandbox_create, sandbox_stop,
+	// sandbox_start, sandbox_pause, sandbox_resume, sandbox_export,
+	// sandbox_port_open, sandbox_port_close, sandbox_screenshot and
+	// sandbox_desktop. Unset, it follows remote. A sandbox is used through
+	// the remote tools, so sandbox: true turns them on too, and a write
+	// with sandbox: true beside remote: false is refused.
+	Sandbox   *bool `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+	Knowledge *bool `json:"knowledge,omitempty" yaml:"knowledge,omitempty"`
+	Wait      *bool `json:"wait,omitempty" yaml:"wait,omitempty"`
 	// Jobs lets the agent start a sub-agent, an app run or a remote_exec
 	// command as a background job (the background argument of its agent
 	// tools, app tools and remote_exec) and gives it job_list, job_output,
 	// job_message and job_stop. Only in a chat a person started in the
 	// app, for its top-level agent. On unless set to false.
 	Jobs *bool `json:"jobs,omitempty" yaml:"jobs,omitempty"`
-	// Credentials offers credentials_search and credentials_ask: the agent
-	// reads which logins the person running it has, finds a provider, and
-	// asks them to connect one in the chat. Opt-in.
+	// Credentials offers credentials_search, credentials_ask and
+	// credentials_save: the agent reads which logins the person running it
+	// has, finds a provider, asks them to connect one in the chat, and saves
+	// a key it obtained in its sandbox as a new login (the person approves
+	// each save; the sandbox sends the key). Opt-in.
 	Credentials *bool `json:"credentials,omitempty" yaml:"credentials,omitempty"`
 	// View offers view_files: the agent looks at an image, PDF or text file
 	// it has the URL of. Only for a model that takes images or files. On

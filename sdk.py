@@ -23,7 +23,17 @@ class InternalToolsConfig(TypedDict, total=False):
     meta: Optional[bool]
     artifact: Optional[bool]
     agent: Optional[bool]
+    # Remote offers remote_list, remote_exec and the remote file tools
+    # (remote_read, remote_write, remote_edit, remote_glob, remote_grep) on
+    # the user's remotes and sandboxes. Opt-in.
     remote: Optional[bool]
+    # Sandbox offers the sandbox tools: sandbox_create, sandbox_stop,
+    # sandbox_start, sandbox_pause, sandbox_resume, sandbox_export,
+    # sandbox_port_open, sandbox_port_close, sandbox_screenshot and
+    # sandbox_desktop. Unset, it follows remote. A sandbox is used through
+    # the remote tools, so sandbox: true turns them on too, and a write
+    # with sandbox: true beside remote: false is refused.
+    sandbox: Optional[bool]
     knowledge: Optional[bool]
     wait: Optional[bool]
     # Jobs lets the agent start a sub-agent, an app run or a remote_exec
