@@ -119,7 +119,17 @@ public struct InternalToolsConfig: Codable, Sendable {
     public var meta: Bool?
     public var artifact: Bool?
     public var agent: Bool?
+    /// Remote offers remote_list, remote_exec and the remote file tools
+    /// (remote_read, remote_write, remote_edit, remote_glob, remote_grep) on
+    /// the user's remotes and sandboxes. Opt-in.
     public var remote: Bool?
+    /// Sandbox offers the sandbox tools: sandbox_create, sandbox_stop,
+    /// sandbox_start, sandbox_pause, sandbox_resume, sandbox_export,
+    /// sandbox_port_open, sandbox_port_close, sandbox_screenshot and
+    /// sandbox_desktop. Unset, it follows remote. A sandbox is used through
+    /// the remote tools, so sandbox: true turns them on too, and a write
+    /// with sandbox: true beside remote: false is refused.
+    public var sandbox: Bool?
     public var knowledge: Bool?
     public var wait: Bool?
     /// Jobs lets the agent start a sub-agent, an app run or a remote_exec
@@ -155,6 +165,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         artifact: Bool? = nil,
         agent: Bool? = nil,
         remote: Bool? = nil,
+        sandbox: Bool? = nil,
         knowledge: Bool? = nil,
         wait: Bool? = nil,
         jobs: Bool? = nil,
@@ -172,6 +183,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         self.artifact = artifact
         self.agent = agent
         self.remote = remote
+        self.sandbox = sandbox
         self.knowledge = knowledge
         self.wait = wait
         self.jobs = jobs
@@ -191,6 +203,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         case artifact = "artifact"
         case agent = "agent"
         case remote = "remote"
+        case sandbox = "sandbox"
         case knowledge = "knowledge"
         case wait = "wait"
         case jobs = "jobs"
