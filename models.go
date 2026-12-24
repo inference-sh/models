@@ -143,6 +143,10 @@ type InternalToolsConfig struct {
 	// reads which logins the person running it has, finds a provider, and
 	// asks them to connect one in the chat. Opt-in.
 	Credentials *bool `json:"credentials,omitempty" yaml:"credentials,omitempty"`
+	// View offers view_files: the agent looks at an image, PDF or text file
+	// it has the URL of. Only for a model that takes images or files. On
+	// unless set to false.
+	View *bool `json:"view,omitempty" yaml:"view,omitempty"`
 	// SandboxCredentials is the old place of the agent's credentials
 	// (AgentConfigInput.Credentials), still read: a write folds it into
 	// credentials (a credentials entry wins on a slug both name) and
@@ -1819,6 +1823,25 @@ type AppGPUResource struct {
 	Type  GPUType `json:"type" yaml:"type"`
 }
 
+// Brand is the brand a GPU must be of to meet g, and whether it must be
+// of one: any and none name no brand.
+func (g AppGPUResource) Brand() (GPUType, bool) {
+	return g.Type, g.Type != GPUTypeAny && g.Type != GPUTypeNone
+}
+
+// Accepts reports whether one GPU of brand, with vram bytes of memory,
+// meets g: of g's brand when it names one (Brand), with at least g's Vram.
+// The rule an engine's GPU is matched by for a sandbox (SandboxGPUsFor),
+// and the one the worker repository's SQL applies to a worker's GPU rows
+// for an app (gpuScope). The scheduler's ResourcesMatch differs: it sums a
+// worker's GPUs' memory.
+func (g AppGPUResource) Accepts(brand GPUType, vram int64) bool {
+	if want, ok := g.Brand(); ok && brand != want {
+		return false
+	}
+	return vram >= g.Vram
+}
+
 // AppResources describes resource requirements.
 type AppResources struct {
 	GPU AppGPUResource `json:"gpu" yaml:"gpu"`
@@ -2965,11 +2988,15 @@ type ResourceStatusDTO struct {
 
 // ResourceImages is the display-image set every listable resource carries
 // (apps, agents, artifacts): a card image for grids, a thumbnail for dense
-// rows, a banner for headers.
+// rows, a banner for headers, an icon (the maker's logo) for the square tile.
 type ResourceImages struct {
 	Card      string `json:"card" yaml:"card"`
 	Thumbnail string `json:"thumbnail" yaml:"thumbnail"`
 	Banner    string `json:"banner" yaml:"banner"`
+	// Icon is the maker's logo. An app read without one of its own shows
+	// the logo of the company whose slug is its namespace; that one is
+	// worked out on each read and never stored.
+	Icon string `json:"icon,omitempty" yaml:"icon,omitempty"`
 	// Dark holds the same slots for a dark theme. Nil means the slots above
 	// serve both themes.
 	Dark *ResourceImages `json:"dark,omitempty" yaml:"dark,omitempty"`
@@ -4409,6 +4436,24 @@ const (
 	// code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
 	// other engine would give it the app's shared dirs.
 	EngineCapabilityIsolationKey EngineCapability = "isolation_key"
+	// EngineCapabilitySandboxPause: the engine's boxd pauses a box to a
+	// memory snapshot on the same host and resumes it with its processes
+	// alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
+	// boxes hold no CPU or RAM of its capacity.
+	EngineCapabilitySandboxPause EngineCapability = "sandbox_pause"
+	// EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
+	// box track its dirty pages when the resume asks
+	// (WsSandboxPausePayload.TrackDirty), and its next pause then writes
+	// only those instead of its whole memory.
+	EngineCapabilitySandboxRepauseDiff EngineCapability = "sandbox_repause_diff"
+	// EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
+	// through to a box (sandbox_start's gpu), from the ones it reports in
+	// EngineCapacity.SandboxGPUs. The API counts which are taken; the
+	// engine only attaches what a start names. A sandbox that asks for a
+	// GPU is placed only on an engine reporting this whose owner turned
+	// GPU sandboxes on (EngineCapacityPolicy.GPUSandboxes), and that takes
+	// sandboxes by size (EngineCapabilitySizedSandboxes).
+	EngineCapabilitySandboxGPUs EngineCapability = "sandbox_gpus"
 )
 
 // EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -4481,12 +4526,17 @@ type EngineCapacity struct {
 	Cores       int    `json:"cores"`
 	MemoryBytes uint64 `json:"memory_bytes"`
 	// DiskBytes and DiskFreeBytes are the volume the engine's data is on.
-	DiskBytes     uint64         `json:"disk_bytes"`
-	DiskFreeBytes uint64         `json:"disk_free_bytes"`
-	GPUs          []CapacityGPU  `json:"gpus,omitempty"`
-	Reserve       CapacityAmount `json:"reserve"`
-	Allocatable   CapacityAmount `json:"allocatable"`
-	Committed     CapacityAmount `json:"committed"`
+	DiskBytes     uint64        `json:"disk_bytes"`
+	DiskFreeBytes uint64        `json:"disk_free_bytes"`
+	GPUs          []CapacityGPU `json:"gpus,omitempty"`
+	// SandboxGPUs are the GPUs the engine passes through to sandboxes
+	// (EngineCapabilitySandboxGPUs), by model, each with its brand and
+	// memory: all it has for them, taken or not. They are not in GPUs, which are the ones its app workers
+	// use: a GPU is one or the other.
+	SandboxGPUs []CapacitySandboxGPU `json:"sandbox_gpus,omitempty"`
+	Reserve     CapacityAmount       `json:"reserve"`
+	Allocatable CapacityAmount       `json:"allocatable"`
+	Committed   CapacityAmount       `json:"committed"`
 	// CommittedApps is the apps' part of Committed: the CPU quota of the
 	// workers running an app and the memory their containers use. Workers
 	// are slots registered ahead of time, so an idle one holds nothing
@@ -4494,6 +4544,19 @@ type EngineCapacity struct {
 	// sandbox placement adds the boxes the API placed to it.
 	CommittedApps CapacityAmount `json:"committed_apps"`
 	Used          CapacityAmount `json:"used"`
+}
+
+// SandboxGPUCount is how many GPUs of model c has for sandboxes.
+func (c *EngineCapacity) SandboxGPUCount(model string) int {
+	n := 0
+	if c != nil {
+		for _, g := range c.SandboxGPUs {
+			if g.Model == model {
+				n += g.Count
+			}
+		}
+	}
+	return n
 }
 
 func (c EngineCapacity) Value() (driver.Value, error) {
@@ -4517,6 +4580,19 @@ type CapacityGPU struct {
 	VRAMBytes uint64 `json:"vram_bytes"`
 }
 
+// CapacitySandboxGPU is Count GPUs of one model: what an engine has for
+// sandboxes (EngineCapacity.SandboxGPUs, one entry a model), and what a
+// box is started with (WsSandboxStartPayload.GPU). Model is the name its
+// resource_prices row has. Vram is one such GPU's memory, bytes, and Type
+// its brand, as a worker's GPU has them (WorkerGPU): what a sandbox's
+// request is matched against (SandboxGPUsFor). A start names neither.
+type CapacitySandboxGPU struct {
+	Model string  `json:"model"`
+	Count int     `json:"count"`
+	Vram  int64   `json:"vram,omitempty"`
+	Type  GPUType `json:"type,omitempty"`
+}
+
 // EngineCapacityPolicy is what the engine's owner set for its room from the
 // app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
 // the API may give out more than it has. The API applies it; the engine is
@@ -4527,6 +4603,12 @@ type EngineCapacityPolicy struct {
 	// it run until they stop. Nil is on, for an engine that reports
 	// EngineCapabilitySandboxes.
 	Sandboxes *bool `json:"sandboxes,omitempty"`
+	// GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
+	// the sandboxes that ask for a GPU it has for them
+	// (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
+	// Sandboxes says. Nil or false, no sandbox that asks for a GPU is
+	// placed on it.
+	GPUSandboxes *bool `json:"gpu_sandboxes,omitempty"`
 	// CPUOvercommit and MemoryOvercommit multiply the engine's allocatable
 	// for sandbox placement: 2 gives out twice its CPUs. Nil is the pool's
 	// (setting sandboxes.placement, 1 when unset). An engine on CPU slots
@@ -4562,6 +4644,11 @@ func (p *EngineCapacityPolicy) Validate() error {
 // SandboxesOff reports whether p keeps new sandboxes off its engine.
 func (p *EngineCapacityPolicy) SandboxesOff() bool {
 	return p != nil && p.Sandboxes != nil && !*p.Sandboxes
+}
+
+// GPUSandboxesOn reports whether p makes its engine a GPU-sandbox engine.
+func (p *EngineCapacityPolicy) GPUSandboxesOn() bool {
+	return p != nil && p.GPUSandboxes != nil && *p.GPUSandboxes
 }
 
 // Overcommits reports whether p sets either over-commit ratio.
@@ -4817,9 +4904,12 @@ const (
 	// (403): only a CLI login may ask to be elevated. AdminRequired (403):
 	// only a platform admin may ask for or grant one. SameAdminRequired
 	// (403): the elevation was asked for by another account.
-	// BrowserSessionRequired (403): only the admin's own browser sign-in
-	// grants one, and only the person's own browser sign-in changes how the
-	// account is signed into (authenticator enrollment, RequireBrowserSession).
+	// BrowserSessionRequired (403): only the admin's own sign-in (the
+	// browser's, or an attested token of the platform's own apps) grants
+	// one, and only the person's own sign-in changes how the account is
+	// signed into (authenticator enrollment, RequirePersonSignIn) or proves
+	// a step-up: any other credential is told to sign in on the web app (an
+	// own app's unattested token: in the app).
 	// InvalidTTL (400): the elevation asked for a window outside
 	// models.AdminElevationMinTTL..admin.elevation.max_ttl.
 	// AdminScopesNotApproved (403): a platform admin's CLI login was approved
@@ -7263,6 +7353,11 @@ const (
 	SandboxStatusStopping SandboxStatus = "stopping"
 	SandboxStatusStopped  SandboxStatus = "stopped"
 	SandboxStatusFailed   SandboxStatus = "failed"
+	// Pause keeps the box on its engine as a memory snapshot: its CPU and
+	// RAM are released, its disk, network and processes kept.
+	SandboxStatusPausing  SandboxStatus = "pausing"
+	SandboxStatusPaused   SandboxStatus = "paused"
+	SandboxStatusResuming SandboxStatus = "resuming"
 )
 
 // SandboxDesiredState is what the owner asked for; the reconciler moves the
@@ -7273,6 +7368,9 @@ const (
 	SandboxDesiredRunning SandboxDesiredState = "running"
 	SandboxDesiredStopped SandboxDesiredState = "stopped"
 	SandboxDesiredDeleted SandboxDesiredState = "deleted"
+	// SandboxDesiredPaused: paused on its engine (POST
+	// /sandboxes/{id}/pause, or an idle pause).
+	SandboxDesiredPaused SandboxDesiredState = "paused"
 )
 
 // SandboxBoxState is what the engine says of one box.
@@ -7284,13 +7382,31 @@ const (
 	SandboxBoxExited   SandboxBoxState = "exited"
 	SandboxBoxStopped  SandboxBoxState = "stopped"
 	SandboxBoxFailed   SandboxBoxState = "failed"
+	// Pause (EngineCapabilitySandboxPause): the box is snapshotted to its
+	// engine's disk and its VM let go; resume loads it back, same
+	// generation.
+	SandboxBoxPausing  SandboxBoxState = "pausing"
+	SandboxBoxPaused   SandboxBoxState = "paused"
+	SandboxBoxResuming SandboxBoxState = "resuming"
 )
 
 // SandboxBoxReason is why a box failed, where the engine knows it as one
 // the API acts on.
 type SandboxBoxReason string
 
-const SandboxBoxReasonNoRoom SandboxBoxReason = "no_room"
+const (
+	// SandboxBoxReasonNoRoom: the engine has no room for the box's size (a
+	// sized start, EngineCapabilitySizedSandboxes). The API places it
+	// elsewhere; it is not the sandbox's failure.
+	SandboxBoxReasonNoRoom SandboxBoxReason = "no_room"
+	// SandboxBoxReasonPauseFailed, on running: the pause failed and the
+	// box runs on.
+	SandboxBoxReasonPauseFailed SandboxBoxReason = "pause_failed"
+	// SandboxBoxReasonResumeFailed, on failed: the snapshot could not be
+	// loaded; the engine stopped the box, keeping its disk as a stop does.
+	// The API starts the sandbox cold (a new generation).
+	SandboxBoxReasonResumeFailed SandboxBoxReason = "resume_failed"
+)
 
 // WsSandboxStartPayload is sandbox_start, API to engine: boot one box on a
 // worker the API has leased for it, or, with no worker (an engine with
@@ -7318,6 +7434,12 @@ type WsSandboxStartPayload struct {
 	// too. An engine with EngineCapabilitySandboxSnapshotStore and no copy
 	// of it rebuilds the disk from there.
 	FromSnapshot *SandboxSnapshotRestore `json:"from_snapshot,omitempty"`
+	// GPU: the box gets Count whole GPUs of Model passed through, from the
+	// engine's EngineCapacity.SandboxGPUs: the model placement assigned
+	// the sandbox for what it asked (Sandbox.GPUModel). Only sent to an
+	// engine with EngineCapabilitySandboxGPUs; the API has counted them
+	// free.
+	GPU *CapacitySandboxGPU `json:"gpu,omitempty"`
 }
 
 // WsSandboxStopPayload is sandbox_stop, API to engine.
@@ -7330,6 +7452,37 @@ type WsSandboxStopPayload struct {
 	// that did says so on the stopped status (DiskDiscarded); one that
 	// predates it ignores it and keeps the disk.
 	DiscardDisk bool `json:"discard_disk,omitempty"`
+}
+
+// SandboxPauseInfo is what a pause took, sent with paused: boxd's
+// PauseInfo, whole. An older engine sends only the sizes and the two
+// totals.
+type SandboxPauseInfo struct {
+	At *time.Time `json:"at,omitempty"`
+	// Kind is resident, dirty or full; FallbackReason why the pause fell
+	// back to another kind than the one tried.
+	Kind           string `json:"kind,omitempty"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
+	// MemoryBytes is the guest's RAM; MemoryDiskBytes what its memory
+	// file holds on the engine's disk (its real bytes); StateBytes the VM
+	// state file's size.
+	MemoryBytes     int64 `json:"memory_bytes"`
+	MemoryDiskBytes int64 `json:"memory_disk_bytes"`
+	StateBytes      int64 `json:"state_bytes,omitempty"`
+	// FrozenMillis is how long the guest was frozen, TotalMillis the
+	// whole pause.
+	FrozenMillis int64 `json:"frozen_millis"`
+	TotalMillis  int64 `json:"total_millis"`
+	// The steps: the freeze and snapshot write, the VMM's end, the memory
+	// file's settle (holes punched, or dirty pages folded in), the sync.
+	CreateMillis int64 `json:"create_millis,omitempty"`
+	VMMEndMillis int64 `json:"vmm_end_millis,omitempty"`
+	SettleMillis int64 `json:"settle_millis,omitempty"`
+	SyncMillis   int64 `json:"sync_millis,omitempty"`
+	// WrittenBytes is what the VMM wrote to disk for the pause.
+	WrittenBytes int64 `json:"written_bytes,omitempty"`
+	// ClockRealtime: the resume moves the guest's clock on.
+	ClockRealtime bool `json:"clock_realtime,omitempty"`
 }
 
 // WsSandboxStatusPayload is sandbox_status, engine to API, sent on every
@@ -7351,6 +7504,8 @@ type WsSandboxStatusPayload struct {
 	// running. Absent from an engine that does not read it, or for an
 	// image without one.
 	Image json.RawMessage `json:"image,omitempty"`
+	// Pause is what the pause took, with paused.
+	Pause *SandboxPauseInfo `json:"pause,omitempty"`
 }
 
 // SandboxReport is one box in EngineTelemetry.Sandboxes: the whole set each
@@ -7417,7 +7572,7 @@ type CreateSandboxRequest struct {
 	Name      string `json:"name"`
 	VCPUs     int    `json:"vcpus,omitempty"`      // default 2; at most the plan's largest sandbox (sandbox_max_vcpus)
 	MemoryMiB int64  `json:"memory_mib,omitempty"` // default 4096; at most the plan's largest sandbox (sandbox_max_vcpus)
-	DiskMiB   int64  `json:"disk_mib,omitempty"`   // default 10240, max 51200
+	DiskMiB   int64  `json:"disk_mib,omitempty"`   // default 10240, max 51200 (or big_disk_max_mib, GET /sandboxes/limits)
 	// Infra is whose engines the sandbox runs on: cloud (the default),
 	// private (the workspace's own engines that host sandboxes, where it
 	// costs nothing and needs no credit) or private_first (the
@@ -7453,7 +7608,54 @@ type CreateSandboxRequest struct {
 	// agent's sandbox_create makes takes the agent's
 	// (AgentVersionDTO.APIScopes) instead.
 	APIScopes []Scope `json:"api_scopes,omitempty"`
+	// Image is which of the platform's sandbox images the box boots: unset
+	// (the sandbox image, images.sandbox) or "desktop" (the sandbox image
+	// with a desktop: Xfce, Chromium, noVNC on port 6080;
+	// images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+	// snapshots and forks. With from_snapshot_id it must match the
+	// snapshot's, or be left unset.
+	Image SandboxImage `json:"image,omitempty"`
+	// GPU gives the box whole GPUs, passed through, asked for as an app
+	// asks for its own: count GPUs (at most SandboxLimitsDTO.GPUs.Max) of
+	// brand type (nvidia when unset; any takes whichever) with at least
+	// vram bytes of memory each (0: any). Count 0, or type none, is no
+	// GPU. The sandbox is given one model that meets it, on an engine
+	// that has that many free (SandboxDTO.GPUModel), and pays that
+	// model's price per second for each on top of its vCPUs and memory: a
+	// model with no price is never given. It cannot pause: idle past its
+	// timeout it is stopped, and what ran in it ends. What runs inside
+	// the box is not activity, so a render started in it and left alone
+	// is stopped at the idle timeout: run it as an exec (which holds the
+	// stop while it runs), send keepalives (POST
+	// /sandboxes/{id}/activity), or set idle_timeout_seconds to cover it.
+	GPU *AppGPUResource `json:"gpu,omitempty"`
 }
+
+// SandboxPriceEstimate is what a sandbox costs per second where it may be
+// placed now, microcents (the unit of PublicEnginesForResourcesResponse):
+// its vCPUs, memory and GPUs, from the cheapest GPU model that meets what
+// it asked to the dearest.
+type SandboxPriceEstimate struct {
+	MinPriceMcPerSec int64 `json:"min_price_mc_per_sec"`
+	MaxPriceMcPerSec int64 `json:"max_price_mc_per_sec"`
+}
+
+// SandboxImage is which of the platform's sandbox images a sandbox boots.
+type SandboxImage string
+
+// Valid reports whether i is a sandbox image this API knows.
+func (i SandboxImage) Valid() bool {
+	return i == SandboxImageDefault || i == SandboxImageDesktop
+}
+
+const (
+	// SandboxImageDefault (unset) is the sandbox image (images.sandbox,
+	// else SANDBOX_IMAGE).
+	SandboxImageDefault SandboxImage = ""
+	// SandboxImageDesktop is the sandbox image with a desktop
+	// (images.sandbox_desktop).
+	SandboxImageDesktop SandboxImage = "desktop"
+)
 
 // UpdateSandboxRequest is PATCH /sandboxes/{id}: the fields to change,
 // nil left as they are.
@@ -7495,6 +7697,17 @@ type SandboxDTO struct {
 	VCPUs              int    `json:"vcpus"`
 	MemoryMiB          int64  `json:"memory_mib"`
 	DiskMiB            int64  `json:"disk_mib"`
+	// GPU is the GPUs it asked for (CreateSandboxRequest.GPU); absent for
+	// none. A sandbox with GPUs does not pause. GPUModel is the model its
+	// box was given for them at its last start, the one it pays for;
+	// empty until it is placed.
+	GPU      *AppGPUResource `json:"gpu,omitempty"`
+	GPUModel string          `json:"gpu_model,omitempty"`
+	// PriceEstimate is on the answer to the create of a sandbox with
+	// GPUs: its price over the GPU models online that meet what it asked.
+	// Absent when none is online yet, and where it pays nothing (its own
+	// workspace's engines).
+	PriceEstimate *SandboxPriceEstimate `json:"price_estimate,omitempty"`
 	// Infra is whose engines the sandbox runs on: cloud, private or
 	// private_first.
 	Infra        Infra               `json:"infra"`
@@ -7536,6 +7749,23 @@ type SandboxDTO struct {
 	// tools and versions, what it leaves out), as the engine read it from
 	// the image; absent until a box of it has run on an engine that sends it.
 	ImageManifest json.RawMessage `json:"image_manifest,omitempty"`
+	// PausedAt is when the paused sandbox's box was paused, and
+	// PauseExpiresAt when its memory goes: it then stops (its disk kept 7
+	// days with keep_disk, else dropped). Both absent unless paused.
+	PausedAt       *time.Time `json:"paused_at,omitempty"`
+	PauseExpiresAt *time.Time `json:"pause_expires_at,omitempty"`
+	// PausedMemoryBytes is what the paused box's memory file holds on its
+	// engine's disk. Recorded, not billed.
+	PausedMemoryBytes int64 `json:"paused_memory_bytes,omitempty"`
+	// ProcessesLostAt is when a resume could not restore the box's memory
+	// (its engine gone, the snapshot lost or not loaded) and the sandbox
+	// started cold instead; status_reason says so too. Cleared at the
+	// next pause.
+	ProcessesLostAt *time.Time `json:"processes_lost_at,omitempty"`
+	// PauseFailedAt is when its last pause failed: the box ran on, and an
+	// idle sandbox is stopped rather than paused again. Cleared at the
+	// next pause, and at a new start.
+	PauseFailedAt *time.Time `json:"pause_failed_at,omitempty"`
 }
 
 // SandboxFileKind is what a path on a sandbox is.
@@ -7602,7 +7832,14 @@ type SandboxLimitsDTO struct {
 	Limits    []ResourceUsage `json:"limits"`
 	VCPUSize  SandboxRange    `json:"vcpus_per_sandbox"`
 	MemoryMiB SandboxRange    `json:"memory_mib"`
-	DiskMiB   SandboxRange    `json:"disk_mib"`
+	// DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
+	// the largest disk a sandbox may ask for: one above the standard max
+	// runs only on the platform's big-disk engines. Unset, none is set up.
+	DiskMiB       SandboxRange `json:"disk_mib"`
+	BigDiskMaxMiB int64        `json:"big_disk_max_mib,omitempty"`
+	// GPUs is how many GPUs one sandbox may ask for
+	// (CreateSandboxRequest.GPU): none by default.
+	GPUs SandboxRange `json:"gpus_per_sandbox"`
 	// IdleTimeout* are in seconds.
 	IdleTimeoutDefault int64 `json:"idle_timeout_default"`
 	IdleTimeoutMin     int64 `json:"idle_timeout_min"`
@@ -8213,6 +8450,17 @@ type SDKTypes struct {
 	// rooted so their constants reach every SDK.
 	_deadRunReason DeadRunReason
 	_deadRunSource DeadRunSource
+	// Second factor and step-up (app-swift#25): the native apps answer a
+	// 403 otp_required (StepUpRequiredMeta) with a passkey assertion or an
+	// authenticator code at /auth/otp/verify, and retry with X-Step-Up.
+	_stepUpRequiredMeta   StepUpRequiredMeta
+	_verifySecondFactor   VerifySecondFactorRequest
+	_passkeyAssertion     PasskeyAssertion
+	_stepUpResponse       StepUpResponse
+	_passkeyAssertBegin   PasskeyAssertBeginRequest
+	_passkeyBeginResponse PasskeyBeginResponse
+	_passkeyRegister      PasskeyRegisterFinishRequest
+	_otpStatusResponse    OTPStatusResponse
 }
 
 // --------------------
@@ -8452,6 +8700,106 @@ type RemoteTypes struct {
 	_streamOpened  WsRemoteStreamOpened
 	_streamAck     WsRemoteStreamAck
 	_streamClose   WsRemoteStreamClose
+}
+
+// --------------------
+// source: second_factor.go
+// --------------------
+
+// OTPStatusResponse is GET /auth/otp/status: for a pending sign-in (by
+// challenge_token) or the session cookie, whether a second factor is
+// asked for and which ones may answer, the default first.
+type OTPStatusResponse struct {
+	Required    bool           `json:"required"`
+	Verified    bool           `json:"verified"`
+	Methods     []SecondFactor `json:"methods,omitempty"`
+	ReauthUntil *time.Time     `json:"reauth_until,omitempty"`
+}
+
+// PasskeyAssertion is a finished WebAuthn assertion: the ceremony it
+// answers and the credential the browser produced
+// (PublicKeyCredential.toJSON()).
+type PasskeyAssertion struct {
+	CeremonyID string          `json:"ceremony_id"`
+	Credential json.RawMessage `json:"credential"`
+}
+
+// VerifySecondFactorRequest is POST /auth/otp/verify: with a challenge
+// token it finishes a pending sign-in, without one it re-authenticates the
+// session cookie, or the sign-in of an own app's attested bearer token (its
+// proof record). Method picks how; empty means the default offered. Code
+// carries an authenticator, emailed or recovery code; Assertion a passkey
+// (from an own app: an ASAuthorization assertion begun at
+// /auth/passkey/assert/begin with the same token).
+type VerifySecondFactorRequest struct {
+	ChallengeToken string            `json:"challenge_token,omitempty"`
+	Method         SecondFactor      `json:"method,omitempty"`
+	Code           string            `json:"code,omitempty"`
+	Assertion      *PasskeyAssertion `json:"assertion,omitempty"`
+	// Action, with the session cookie or an own app's token, asks for a step-up for that one
+	// action (and Target, when the refusal named one) instead of a re-auth
+	// window: the answer carries a single-use step_up_token the retried
+	// request sends as X-Step-Up.
+	Action StepUpAction `json:"action,omitempty"`
+	Target string       `json:"target,omitempty"`
+}
+
+// StepUpRequiredMeta is the meta of the 403 otp_required a step-up answers
+// with (problem type …/otp_required): the second factors that may answer
+// it, the default first, and the action and target to verify for. The
+// person proves one at POST /auth/otp/verify (VerifySecondFactorRequest
+// with Action and Target) and sends the request again with the
+// StepUpResponse's token as the X-Step-Up header. The browser's session
+// cookie and an attested token of the platform's own apps are asked it;
+// any other credential is refused with browser_session_required instead.
+type StepUpRequiredMeta struct {
+	Methods []SecondFactor `json:"methods"`
+	Action  StepUpAction   `json:"action"`
+	Target  string         `json:"target,omitempty"`
+	// StepUp is always true here: a re-auth's otp_required (or an admin
+	// power or store refusal) carries no action and is answered by a
+	// verify without one, which mints no token.
+	StepUp bool `json:"step_up"`
+	// CodeSent, for an account answered with an emailed code: whether this
+	// refusal sent one (false: one for this action is already pending, or
+	// codes were asked for too often: RetryAfter seconds until one may be).
+	CodeSent   *bool `json:"code_sent,omitempty"`
+	RetryAfter int   `json:"retry_after,omitempty"`
+}
+
+// StepUpResponse is POST /auth/otp/verify for a step-up: the token the
+// retried request sends as the X-Step-Up header, good once, until
+// ExpiresAt, for Action (and Target) only.
+type StepUpResponse struct {
+	Success     bool         `json:"success"`
+	StepUpToken string       `json:"step_up_token"`
+	Action      StepUpAction `json:"action"`
+	Target      string       `json:"target,omitempty"`
+	ExpiresAt   time.Time    `json:"expires_at"`
+}
+
+// PasskeyAssertBeginRequest is POST /auth/passkey/assert/begin: for a
+// pending sign-in (challenge_token), the session cookie, or an own app's
+// attested bearer token (an empty body: a ceremony checked against the
+// native origin https://<RP ID>).
+type PasskeyAssertBeginRequest struct {
+	ChallengeToken string `json:"challenge_token,omitempty"`
+}
+
+// PasskeyBeginResponse begins a ceremony: the options for
+// navigator.credentials.create or .get (PublicKeyCredentialCreationOptions
+// or RequestOptions in their JSON form) and the ceremony id the finish
+// step echoes. The ceremony expires in five minutes.
+type PasskeyBeginResponse struct {
+	CeremonyID string          `json:"ceremony_id"`
+	Options    json.RawMessage `json:"options"`
+}
+
+// PasskeyRegisterFinishRequest is POST /auth/passkey/register/finish.
+type PasskeyRegisterFinishRequest struct {
+	CeremonyID string          `json:"ceremony_id"`
+	Name       string          `json:"name,omitempty"`
+	Credential json.RawMessage `json:"credential"`
 }
 
 // --------------------
@@ -10148,6 +10496,11 @@ const (
 	WSEventSandboxSnapshot       WSEventType = "sandbox_snapshot"
 	WSEventSandboxSnapshotDrop   WSEventType = "sandbox_snapshot_drop"
 	WSEventSandboxSnapshotStatus WSEventType = "sandbox_snapshot_status"
+	// WSEventSandboxPause and WSEventSandboxResume (both
+	// WsSandboxPausePayload) are API → engine, only to an engine with
+	// EngineCapabilitySandboxPause.
+	WSEventSandboxPause  WSEventType = "sandbox_pause"
+	WSEventSandboxResume WSEventType = "sandbox_resume"
 )
 
 // WsSandboxDropDiskPayload names the sandbox whose kept disk the engine
@@ -13692,6 +14045,11 @@ const (
 	// RefRouteTypeURL routes a site path to another (/docs/api-files →
 	// /docs/api/sdk/files). Alias and target are literal paths, not refs.
 	RefRouteTypeURL RefRouteType = "url"
+	// RefRouteTypeNamespace moves a whole namespace: alias "infsh", target
+	// "maku". Every app, agent and skill ref under the alias resolves under
+	// the target when no route of its own matches, and the alias stays
+	// reserved so no team can take the old handle.
+	RefRouteTypeNamespace RefRouteType = "namespace"
 )
 
 type RefRouteMode string
@@ -14116,6 +14474,8 @@ const (
 	// Form notifications, to a form's owner when the form asks for them
 	NotificationTypeFormSubmission NotificationType = "form_submission"
 	NotificationTypeFormDigest     NotificationType = "form_digest"
+	// Trigger notifications, to a trigger's owner
+	NotificationTypeTriggerPaused NotificationType = "trigger_paused"
 )
 
 // NotificationStatus represents the status of a notification

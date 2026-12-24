@@ -132,6 +132,10 @@ public struct InternalToolsConfig: Codable, Sendable {
     /// reads which logins the person running it has, finds a provider, and
     /// asks them to connect one in the chat. Opt-in.
     public var credentials: Bool?
+    /// View offers view_files: the agent looks at an image, PDF or text file
+    /// it has the URL of. Only for a model that takes images or files. On
+    /// unless set to false.
+    public var view: Bool?
     /// SandboxCredentials is the old place of the agent's credentials
     /// (AgentConfigInput.Credentials), still read: a write folds it into
     /// credentials (a credentials entry wins on a slug both name) and
@@ -155,6 +159,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         wait: Bool? = nil,
         jobs: Bool? = nil,
         credentials: Bool? = nil,
+        view: Bool? = nil,
         sandboxCredentials: [SandboxCredential]? = nil
     ) {
         self.plan = plan
@@ -171,6 +176,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         self.wait = wait
         self.jobs = jobs
         self.credentials = credentials
+        self.view = view
         self.sandboxCredentials = sandboxCredentials
     }
 
@@ -189,6 +195,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         case wait = "wait"
         case jobs = "jobs"
         case credentials = "credentials"
+        case view = "view"
         case sandboxCredentials = "sandbox_credentials"
     }
 }
@@ -5642,11 +5649,15 @@ public struct ResourceStatusDTO: Codable, Sendable {
 
 /// ResourceImages is the display-image set every listable resource carries
 /// (apps, agents, artifacts): a card image for grids, a thumbnail for dense
-/// rows, a banner for headers.
+/// rows, a banner for headers, an icon (the maker's logo) for the square tile.
 public struct ResourceImages: Codable, Sendable {
     public var card: String
     public var thumbnail: String
     public var banner: String
+    /// Icon is the maker's logo. An app read without one of its own shows
+    /// the logo of the company whose slug is its namespace; that one is
+    /// worked out on each read and never stored.
+    public var icon: String?
     /// Dark holds the same slots for a dark theme. Nil means the slots above
     /// serve both themes.
     @Indirect public var dark: ResourceImages?
@@ -5655,11 +5666,13 @@ public struct ResourceImages: Codable, Sendable {
         card: String = "",
         thumbnail: String = "",
         banner: String = "",
+        icon: String? = nil,
         dark: ResourceImages? = nil
     ) {
         self.card = card
         self.thumbnail = thumbnail
         self.banner = banner
+        self.icon = icon
         self.dark = dark
     }
 
@@ -5667,6 +5680,7 @@ public struct ResourceImages: Codable, Sendable {
         case card = "card"
         case thumbnail = "thumbnail"
         case banner = "banner"
+        case icon = "icon"
         case dark = "dark"
     }
 }
@@ -8793,6 +8807,24 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
     /// other engine would give it the app's shared dirs.
     public static let isolationKey = EngineCapability(rawValue: "isolation_key")
+    /// EngineCapabilitySandboxPause: the engine's boxd pauses a box to a
+    /// memory snapshot on the same host and resumes it with its processes
+    /// alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
+    /// boxes hold no CPU or RAM of its capacity.
+    public static let sandboxPause = EngineCapability(rawValue: "sandbox_pause")
+    /// EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
+    /// box track its dirty pages when the resume asks
+    /// (WsSandboxPausePayload.TrackDirty), and its next pause then writes
+    /// only those instead of its whole memory.
+    public static let sandboxRepauseDiff = EngineCapability(rawValue: "sandbox_repause_diff")
+    /// EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
+    /// through to a box (sandbox_start's gpu), from the ones it reports in
+    /// EngineCapacity.SandboxGPUs. The API counts which are taken; the
+    /// engine only attaches what a start names. A sandbox that asks for a
+    /// GPU is placed only on an engine reporting this whose owner turned
+    /// GPU sandboxes on (EngineCapacityPolicy.GPUSandboxes), and that takes
+    /// sandboxes by size (EngineCapabilitySizedSandboxes).
+    public static let sandboxGPUs = EngineCapability(rawValue: "sandbox_gpus")
 }
 
 /// EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -8814,6 +8846,11 @@ public struct EngineCapacity: Codable, Sendable {
     public var diskBytes: Int
     public var diskFreeBytes: Int
     public var gpus: [CapacityGPU]?
+    /// SandboxGPUs are the GPUs the engine passes through to sandboxes
+    /// (EngineCapabilitySandboxGPUs), by model, each with its brand and
+    /// memory: all it has for them, taken or not. They are not in GPUs, which are the ones its app workers
+    /// use: a GPU is one or the other.
+    public var sandboxGpus: [CapacitySandboxGPU]?
     @Indirect public var reserve: CapacityAmount
     @Indirect public var allocatable: CapacityAmount
     @Indirect public var committed: CapacityAmount
@@ -8832,6 +8869,7 @@ public struct EngineCapacity: Codable, Sendable {
         diskBytes: Int = 0,
         diskFreeBytes: Int = 0,
         gpus: [CapacityGPU]? = nil,
+        sandboxGpus: [CapacitySandboxGPU]? = nil,
         reserve: CapacityAmount,
         allocatable: CapacityAmount,
         committed: CapacityAmount,
@@ -8844,6 +8882,7 @@ public struct EngineCapacity: Codable, Sendable {
         self.diskBytes = diskBytes
         self.diskFreeBytes = diskFreeBytes
         self.gpus = gpus
+        self.sandboxGpus = sandboxGpus
         self.reserve = reserve
         self.allocatable = allocatable
         self.committed = committed
@@ -8858,6 +8897,7 @@ public struct EngineCapacity: Codable, Sendable {
         case diskBytes = "disk_bytes"
         case diskFreeBytes = "disk_free_bytes"
         case gpus = "gpus"
+        case sandboxGpus = "sandbox_gpus"
         case reserve = "reserve"
         case allocatable = "allocatable"
         case committed = "committed"
@@ -8905,6 +8945,38 @@ public struct CapacityGPU: Codable, Sendable {
     }
 }
 
+/// CapacitySandboxGPU is Count GPUs of one model: what an engine has for
+/// sandboxes (EngineCapacity.SandboxGPUs, one entry a model), and what a
+/// box is started with (WsSandboxStartPayload.GPU). Model is the name its
+/// resource_prices row has. Vram is one such GPU's memory, bytes, and Type
+/// its brand, as a worker's GPU has them (WorkerGPU): what a sandbox's
+/// request is matched against (SandboxGPUsFor). A start names neither.
+public struct CapacitySandboxGPU: Codable, Sendable {
+    public var model: String
+    public var count: Int
+    public var vram: Int?
+    public var type: GPUType?
+
+    public init(
+        model: String = "",
+        count: Int = 0,
+        vram: Int? = nil,
+        type: GPUType? = nil
+    ) {
+        self.model = model
+        self.count = count
+        self.vram = vram
+        self.type = type
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model = "model"
+        case count = "count"
+        case vram = "vram"
+        case type = "type"
+    }
+}
+
 /// EngineCapacityPolicy is what the engine's owner set for its room from the
 /// app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
 /// the API may give out more than it has. The API applies it; the engine is
@@ -8915,6 +8987,12 @@ public struct EngineCapacityPolicy: Codable, Sendable {
     /// it run until they stop. Nil is on, for an engine that reports
     /// EngineCapabilitySandboxes.
     public var sandboxes: Bool?
+    /// GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
+    /// the sandboxes that ask for a GPU it has for them
+    /// (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
+    /// Sandboxes says. Nil or false, no sandbox that asks for a GPU is
+    /// placed on it.
+    public var gpuSandboxes: Bool?
     /// CPUOvercommit and MemoryOvercommit multiply the engine's allocatable
     /// for sandbox placement: 2 gives out twice its CPUs. Nil is the pool's
     /// (setting sandboxes.placement, 1 when unset). An engine on CPU slots
@@ -8929,11 +9007,13 @@ public struct EngineCapacityPolicy: Codable, Sendable {
 
     public init(
         sandboxes: Bool? = nil,
+        gpuSandboxes: Bool? = nil,
         cpuOvercommit: Double? = nil,
         memoryOvercommit: Double? = nil,
         cpuSlots: Int? = nil
     ) {
         self.sandboxes = sandboxes
+        self.gpuSandboxes = gpuSandboxes
         self.cpuOvercommit = cpuOvercommit
         self.memoryOvercommit = memoryOvercommit
         self.cpuSlots = cpuSlots
@@ -8941,6 +9021,7 @@ public struct EngineCapacityPolicy: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case sandboxes = "sandboxes"
+        case gpuSandboxes = "gpu_sandboxes"
         case cpuOvercommit = "cpu_overcommit"
         case memoryOvercommit = "memory_overcommit"
         case cpuSlots = "cpu_slots"
@@ -9451,9 +9532,12 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// (403): only a CLI login may ask to be elevated. AdminRequired (403):
     /// only a platform admin may ask for or grant one. SameAdminRequired
     /// (403): the elevation was asked for by another account.
-    /// BrowserSessionRequired (403): only the admin's own browser sign-in
-    /// grants one, and only the person's own browser sign-in changes how the
-    /// account is signed into (authenticator enrollment, RequireBrowserSession).
+    /// BrowserSessionRequired (403): only the admin's own sign-in (the
+    /// browser's, or an attested token of the platform's own apps) grants
+    /// one, and only the person's own sign-in changes how the account is
+    /// signed into (authenticator enrollment, RequirePersonSignIn) or proves
+    /// a step-up: any other credential is told to sign in on the web app (an
+    /// own app's unattested token: in the app).
     /// InvalidTTL (400): the elevation asked for a window outside
     /// models.AdminElevationMinTTL..admin.elevation.max_ttl.
     /// AdminScopesNotApproved (403): a platform admin's CLI login was approved
@@ -15474,6 +15558,11 @@ public struct SandboxStatus: RawRepresentable, Codable, Hashable, Sendable {
     public static let stopping = SandboxStatus(rawValue: "stopping")
     public static let stopped = SandboxStatus(rawValue: "stopped")
     public static let failed = SandboxStatus(rawValue: "failed")
+    /// Pause keeps the box on its engine as a memory snapshot: its CPU and
+    /// RAM are released, its disk, network and processes kept.
+    public static let pausing = SandboxStatus(rawValue: "pausing")
+    public static let paused = SandboxStatus(rawValue: "paused")
+    public static let resuming = SandboxStatus(rawValue: "resuming")
 }
 
 /// SandboxDesiredState is what the owner asked for; the reconciler moves the
@@ -15485,6 +15574,9 @@ public struct SandboxDesiredState: RawRepresentable, Codable, Hashable, Sendable
     public static let sandboxDesiredRunning = SandboxDesiredState(rawValue: "running")
     public static let sandboxDesiredStopped = SandboxDesiredState(rawValue: "stopped")
     public static let sandboxDesiredDeleted = SandboxDesiredState(rawValue: "deleted")
+    /// SandboxDesiredPaused: paused on its engine (POST
+    /// /sandboxes/{id}/pause, or an idle pause).
+    public static let sandboxDesiredPaused = SandboxDesiredState(rawValue: "paused")
 }
 
 /// StartSandboxRequest is POST /sandboxes/{id}/start; the body is optional.
@@ -15546,7 +15638,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
     public var vcpus: Int?
     /// default 4096; at most the plan's largest sandbox (sandbox_max_vcpus)
     public var memoryMib: Int?
-    /// default 10240, max 51200
+    /// default 10240, max 51200 (or big_disk_max_mib, GET /sandboxes/limits)
     public var diskMib: Int?
     /// Infra is whose engines the sandbox runs on: cloud (the default),
     /// private (the workspace's own engines that host sandboxes, where it
@@ -15583,6 +15675,27 @@ public struct CreateSandboxRequest: Codable, Sendable {
     /// agent's sandbox_create makes takes the agent's
     /// (AgentVersionDTO.APIScopes) instead.
     public var apiScopes: [Scope]?
+    /// Image is which of the platform's sandbox images the box boots: unset
+    /// (the sandbox image, images.sandbox) or "desktop" (the sandbox image
+    /// with a desktop: Xfce, Chromium, noVNC on port 6080;
+    /// images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+    /// snapshots and forks. With from_snapshot_id it must match the
+    /// snapshot's, or be left unset.
+    public var image: SandboxImage?
+    /// GPU gives the box whole GPUs, passed through, asked for as an app
+    /// asks for its own: count GPUs (at most SandboxLimitsDTO.GPUs.Max) of
+    /// brand type (nvidia when unset; any takes whichever) with at least
+    /// vram bytes of memory each (0: any). Count 0, or type none, is no
+    /// GPU. The sandbox is given one model that meets it, on an engine
+    /// that has that many free (SandboxDTO.GPUModel), and pays that
+    /// model's price per second for each on top of its vCPUs and memory: a
+    /// model with no price is never given. It cannot pause: idle past its
+    /// timeout it is stopped, and what ran in it ends. What runs inside
+    /// the box is not activity, so a render started in it and left alone
+    /// is stopped at the idle timeout: run it as an exec (which holds the
+    /// stop while it runs), send keepalives (POST
+    /// /sandboxes/{id}/activity), or set idle_timeout_seconds to cover it.
+    @Indirect public var gpu: AppGPUResource?
 
     public init(
         name: String = "",
@@ -15594,7 +15707,9 @@ public struct CreateSandboxRequest: Codable, Sendable {
         idleTimeoutSeconds: Int? = nil,
         fromSnapshotId: String? = nil,
         keepDisk: Bool? = nil,
-        apiScopes: [Scope]? = nil
+        apiScopes: [Scope]? = nil,
+        image: SandboxImage? = nil,
+        gpu: AppGPUResource? = nil
     ) {
         self.name = name
         self.vcpus = vcpus
@@ -15606,6 +15721,8 @@ public struct CreateSandboxRequest: Codable, Sendable {
         self.fromSnapshotId = fromSnapshotId
         self.keepDisk = keepDisk
         self.apiScopes = apiScopes
+        self.image = image
+        self.gpu = gpu
     }
 
     enum CodingKeys: String, CodingKey {
@@ -15619,7 +15736,44 @@ public struct CreateSandboxRequest: Codable, Sendable {
         case fromSnapshotId = "from_snapshot_id"
         case keepDisk = "keep_disk"
         case apiScopes = "api_scopes"
+        case image = "image"
+        case gpu = "gpu"
     }
+}
+
+/// SandboxPriceEstimate is what a sandbox costs per second where it may be
+/// placed now, microcents (the unit of PublicEnginesForResourcesResponse):
+/// its vCPUs, memory and GPUs, from the cheapest GPU model that meets what
+/// it asked to the dearest.
+public struct SandboxPriceEstimate: Codable, Sendable {
+    public var minPriceMcPerSec: Int
+    public var maxPriceMcPerSec: Int
+
+    public init(
+        minPriceMcPerSec: Int = 0,
+        maxPriceMcPerSec: Int = 0
+    ) {
+        self.minPriceMcPerSec = minPriceMcPerSec
+        self.maxPriceMcPerSec = maxPriceMcPerSec
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case minPriceMcPerSec = "min_price_mc_per_sec"
+        case maxPriceMcPerSec = "max_price_mc_per_sec"
+    }
+}
+
+/// SandboxImage is which of the platform's sandbox images a sandbox boots.
+public struct SandboxImage: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// SandboxImageDefault (unset) is the sandbox image (images.sandbox,
+    /// else SANDBOX_IMAGE).
+    public static let `default` = SandboxImage(rawValue: "")
+    /// SandboxImageDesktop is the sandbox image with a desktop
+    /// (images.sandbox_desktop).
+    public static let desktop = SandboxImage(rawValue: "desktop")
 }
 
 /// UpdateSandboxRequest is PATCH /sandboxes/{id}: the fields to change,
@@ -15684,6 +15838,17 @@ public struct SandboxDTO: Codable, Sendable {
     public var vcpus: Int
     public var memoryMib: Int
     public var diskMib: Int
+    /// GPU is the GPUs it asked for (CreateSandboxRequest.GPU); absent for
+    /// none. A sandbox with GPUs does not pause. GPUModel is the model its
+    /// box was given for them at its last start, the one it pays for;
+    /// empty until it is placed.
+    @Indirect public var gpu: AppGPUResource?
+    public var gpuModel: String?
+    /// PriceEstimate is on the answer to the create of a sandbox with
+    /// GPUs: its price over the GPU models online that meet what it asked.
+    /// Absent when none is online yet, and where it pays nothing (its own
+    /// workspace's engines).
+    @Indirect public var priceEstimate: SandboxPriceEstimate?
     /// Infra is whose engines the sandbox runs on: cloud, private or
     /// private_first.
     public var infra: Infra
@@ -15725,6 +15890,23 @@ public struct SandboxDTO: Codable, Sendable {
     /// tools and versions, what it leaves out), as the engine read it from
     /// the image; absent until a box of it has run on an engine that sends it.
     public var imageManifest: JSONValue?
+    /// PausedAt is when the paused sandbox's box was paused, and
+    /// PauseExpiresAt when its memory goes: it then stops (its disk kept 7
+    /// days with keep_disk, else dropped). Both absent unless paused.
+    public var pausedAt: String?
+    public var pauseExpiresAt: String?
+    /// PausedMemoryBytes is what the paused box's memory file holds on its
+    /// engine's disk. Recorded, not billed.
+    public var pausedMemoryBytes: Int?
+    /// ProcessesLostAt is when a resume could not restore the box's memory
+    /// (its engine gone, the snapshot lost or not loaded) and the sandbox
+    /// started cold instead; status_reason says so too. Cleared at the
+    /// next pause.
+    public var processesLostAt: String?
+    /// PauseFailedAt is when its last pause failed: the box ran on, and an
+    /// idle sandbox is stopped rather than paused again. Cleared at the
+    /// next pause, and at a new start.
+    public var pauseFailedAt: String?
 
     public init(
         id: String = "",
@@ -15742,6 +15924,9 @@ public struct SandboxDTO: Codable, Sendable {
         vcpus: Int = 0,
         memoryMib: Int = 0,
         diskMib: Int = 0,
+        gpu: AppGPUResource? = nil,
+        gpuModel: String? = nil,
+        priceEstimate: SandboxPriceEstimate? = nil,
         infra: Infra,
         desiredState: SandboxDesiredState,
         status: SandboxStatus,
@@ -15758,7 +15943,12 @@ public struct SandboxDTO: Codable, Sendable {
         idleTimeoutSeconds: Int = 0,
         lastActivityAt: String? = nil,
         apiScopes: [Scope]? = nil,
-        imageManifest: JSONValue? = nil
+        imageManifest: JSONValue? = nil,
+        pausedAt: String? = nil,
+        pauseExpiresAt: String? = nil,
+        pausedMemoryBytes: Int? = nil,
+        processesLostAt: String? = nil,
+        pauseFailedAt: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -15775,6 +15965,9 @@ public struct SandboxDTO: Codable, Sendable {
         self.vcpus = vcpus
         self.memoryMib = memoryMib
         self.diskMib = diskMib
+        self.gpu = gpu
+        self.gpuModel = gpuModel
+        self.priceEstimate = priceEstimate
         self.infra = infra
         self.desiredState = desiredState
         self.status = status
@@ -15792,6 +15985,11 @@ public struct SandboxDTO: Codable, Sendable {
         self.lastActivityAt = lastActivityAt
         self.apiScopes = apiScopes
         self.imageManifest = imageManifest
+        self.pausedAt = pausedAt
+        self.pauseExpiresAt = pauseExpiresAt
+        self.pausedMemoryBytes = pausedMemoryBytes
+        self.processesLostAt = processesLostAt
+        self.pauseFailedAt = pauseFailedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -15810,6 +16008,9 @@ public struct SandboxDTO: Codable, Sendable {
         case vcpus = "vcpus"
         case memoryMib = "memory_mib"
         case diskMib = "disk_mib"
+        case gpu = "gpu"
+        case gpuModel = "gpu_model"
+        case priceEstimate = "price_estimate"
         case infra = "infra"
         case desiredState = "desired_state"
         case status = "status"
@@ -15827,6 +16028,11 @@ public struct SandboxDTO: Codable, Sendable {
         case lastActivityAt = "last_activity_at"
         case apiScopes = "api_scopes"
         case imageManifest = "image_manifest"
+        case pausedAt = "paused_at"
+        case pauseExpiresAt = "pause_expires_at"
+        case pausedMemoryBytes = "paused_memory_bytes"
+        case processesLostAt = "processes_lost_at"
+        case pauseFailedAt = "pause_failed_at"
     }
 }
 
@@ -15972,7 +16178,14 @@ public struct SandboxLimitsDTO: Codable, Sendable {
     public var limits: [ResourceUsage]?
     @Indirect public var vcpusPerSandbox: SandboxRange
     @Indirect public var memoryMib: SandboxRange
+    /// DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
+    /// the largest disk a sandbox may ask for: one above the standard max
+    /// runs only on the platform's big-disk engines. Unset, none is set up.
     @Indirect public var diskMib: SandboxRange
+    public var bigDiskMaxMib: Int?
+    /// GPUs is how many GPUs one sandbox may ask for
+    /// (CreateSandboxRequest.GPU): none by default.
+    @Indirect public var gpusPerSandbox: SandboxRange
     /// IdleTimeout* are in seconds.
     public var idleTimeoutDefault: Int
     public var idleTimeoutMin: Int
@@ -15985,6 +16198,8 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         vcpusPerSandbox: SandboxRange,
         memoryMib: SandboxRange,
         diskMib: SandboxRange,
+        bigDiskMaxMib: Int? = nil,
+        gpusPerSandbox: SandboxRange,
         idleTimeoutDefault: Int = 0,
         idleTimeoutMin: Int = 0,
         idleTimeoutMax: Int = 0,
@@ -15994,6 +16209,8 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         self.vcpusPerSandbox = vcpusPerSandbox
         self.memoryMib = memoryMib
         self.diskMib = diskMib
+        self.bigDiskMaxMib = bigDiskMaxMib
+        self.gpusPerSandbox = gpusPerSandbox
         self.idleTimeoutDefault = idleTimeoutDefault
         self.idleTimeoutMin = idleTimeoutMin
         self.idleTimeoutMax = idleTimeoutMax
@@ -16005,6 +16222,8 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         case vcpusPerSandbox = "vcpus_per_sandbox"
         case memoryMib = "memory_mib"
         case diskMib = "disk_mib"
+        case bigDiskMaxMib = "big_disk_max_mib"
+        case gpusPerSandbox = "gpus_per_sandbox"
         case idleTimeoutDefault = "idle_timeout_default"
         case idleTimeoutMin = "idle_timeout_min"
         case idleTimeoutMax = "idle_timeout_max"
@@ -16301,6 +16520,245 @@ public struct SandboxSnapshotStoreStatus: RawRepresentable, Codable, Hashable, S
 /// To expose a type to SDK consumers: reference it in this struct.
 public struct SDKTypes: Codable, Sendable {
     public init() {}
+}
+
+/// OTPStatusResponse is GET /auth/otp/status: for a pending sign-in (by
+/// challenge_token) or the session cookie, whether a second factor is
+/// asked for and which ones may answer, the default first.
+public struct OTPStatusResponse: Codable, Sendable {
+    public var required: Bool
+    public var verified: Bool
+    public var methods: [SecondFactor]?
+    public var reauthUntil: String?
+
+    public init(
+        required: Bool = false,
+        verified: Bool = false,
+        methods: [SecondFactor]? = nil,
+        reauthUntil: String? = nil
+    ) {
+        self.required = required
+        self.verified = verified
+        self.methods = methods
+        self.reauthUntil = reauthUntil
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case required = "required"
+        case verified = "verified"
+        case methods = "methods"
+        case reauthUntil = "reauth_until"
+    }
+}
+
+/// PasskeyAssertion is a finished WebAuthn assertion: the ceremony it
+/// answers and the credential the browser produced
+/// (PublicKeyCredential.toJSON()).
+public struct PasskeyAssertion: Codable, Sendable {
+    public var ceremonyId: String
+    public var credential: JSONValue
+
+    public init(
+        ceremonyId: String = "",
+        credential: JSONValue = .null
+    ) {
+        self.ceremonyId = ceremonyId
+        self.credential = credential
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ceremonyId = "ceremony_id"
+        case credential = "credential"
+    }
+}
+
+/// VerifySecondFactorRequest is POST /auth/otp/verify: with a challenge
+/// token it finishes a pending sign-in, without one it re-authenticates the
+/// session cookie, or the sign-in of an own app's attested bearer token (its
+/// proof record). Method picks how; empty means the default offered. Code
+/// carries an authenticator, emailed or recovery code; Assertion a passkey
+/// (from an own app: an ASAuthorization assertion begun at
+/// /auth/passkey/assert/begin with the same token).
+public struct VerifySecondFactorRequest: Codable, Sendable {
+    public var challengeToken: String?
+    public var method: SecondFactor?
+    public var code: String?
+    @Indirect public var assertion: PasskeyAssertion?
+    /// Action, with the session cookie or an own app's token, asks for a step-up for that one
+    /// action (and Target, when the refusal named one) instead of a re-auth
+    /// window: the answer carries a single-use step_up_token the retried
+    /// request sends as X-Step-Up.
+    public var action: StepUpAction?
+    public var target: String?
+
+    public init(
+        challengeToken: String? = nil,
+        method: SecondFactor? = nil,
+        code: String? = nil,
+        assertion: PasskeyAssertion? = nil,
+        action: StepUpAction? = nil,
+        target: String? = nil
+    ) {
+        self.challengeToken = challengeToken
+        self.method = method
+        self.code = code
+        self.assertion = assertion
+        self.action = action
+        self.target = target
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case challengeToken = "challenge_token"
+        case method = "method"
+        case code = "code"
+        case assertion = "assertion"
+        case action = "action"
+        case target = "target"
+    }
+}
+
+/// StepUpRequiredMeta is the meta of the 403 otp_required a step-up answers
+/// with (problem type …/otp_required): the second factors that may answer
+/// it, the default first, and the action and target to verify for. The
+/// person proves one at POST /auth/otp/verify (VerifySecondFactorRequest
+/// with Action and Target) and sends the request again with the
+/// StepUpResponse's token as the X-Step-Up header. The browser's session
+/// cookie and an attested token of the platform's own apps are asked it;
+/// any other credential is refused with browser_session_required instead.
+public struct StepUpRequiredMeta: Codable, Sendable {
+    public var methods: [SecondFactor]?
+    public var action: StepUpAction
+    public var target: String?
+    /// StepUp is always true here: a re-auth's otp_required (or an admin
+    /// power or store refusal) carries no action and is answered by a
+    /// verify without one, which mints no token.
+    public var stepUp: Bool
+    /// CodeSent, for an account answered with an emailed code: whether this
+    /// refusal sent one (false: one for this action is already pending, or
+    /// codes were asked for too often: RetryAfter seconds until one may be).
+    public var codeSent: Bool?
+    public var retryAfter: Int?
+
+    public init(
+        methods: [SecondFactor]? = nil,
+        action: StepUpAction,
+        target: String? = nil,
+        stepUp: Bool = false,
+        codeSent: Bool? = nil,
+        retryAfter: Int? = nil
+    ) {
+        self.methods = methods
+        self.action = action
+        self.target = target
+        self.stepUp = stepUp
+        self.codeSent = codeSent
+        self.retryAfter = retryAfter
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case methods = "methods"
+        case action = "action"
+        case target = "target"
+        case stepUp = "step_up"
+        case codeSent = "code_sent"
+        case retryAfter = "retry_after"
+    }
+}
+
+/// StepUpResponse is POST /auth/otp/verify for a step-up: the token the
+/// retried request sends as the X-Step-Up header, good once, until
+/// ExpiresAt, for Action (and Target) only.
+public struct StepUpResponse: Codable, Sendable {
+    public var success: Bool
+    public var stepUpToken: String
+    public var action: StepUpAction
+    public var target: String?
+    public var expiresAt: String
+
+    public init(
+        success: Bool = false,
+        stepUpToken: String = "",
+        action: StepUpAction,
+        target: String? = nil,
+        expiresAt: String = ""
+    ) {
+        self.success = success
+        self.stepUpToken = stepUpToken
+        self.action = action
+        self.target = target
+        self.expiresAt = expiresAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case success = "success"
+        case stepUpToken = "step_up_token"
+        case action = "action"
+        case target = "target"
+        case expiresAt = "expires_at"
+    }
+}
+
+/// PasskeyAssertBeginRequest is POST /auth/passkey/assert/begin: for a
+/// pending sign-in (challenge_token), the session cookie, or an own app's
+/// attested bearer token (an empty body: a ceremony checked against the
+/// native origin https://<RP ID>).
+public struct PasskeyAssertBeginRequest: Codable, Sendable {
+    public var challengeToken: String?
+
+    public init(
+        challengeToken: String? = nil
+    ) {
+        self.challengeToken = challengeToken
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case challengeToken = "challenge_token"
+    }
+}
+
+/// PasskeyBeginResponse begins a ceremony: the options for
+/// navigator.credentials.create or .get (PublicKeyCredentialCreationOptions
+/// or RequestOptions in their JSON form) and the ceremony id the finish
+/// step echoes. The ceremony expires in five minutes.
+public struct PasskeyBeginResponse: Codable, Sendable {
+    public var ceremonyId: String
+    public var options: JSONValue
+
+    public init(
+        ceremonyId: String = "",
+        options: JSONValue = .null
+    ) {
+        self.ceremonyId = ceremonyId
+        self.options = options
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ceremonyId = "ceremony_id"
+        case options = "options"
+    }
+}
+
+/// PasskeyRegisterFinishRequest is POST /auth/passkey/register/finish.
+public struct PasskeyRegisterFinishRequest: Codable, Sendable {
+    public var ceremonyId: String
+    public var name: String?
+    public var credential: JSONValue
+
+    public init(
+        ceremonyId: String = "",
+        name: String? = nil,
+        credential: JSONValue = .null
+    ) {
+        self.ceremonyId = ceremonyId
+        self.name = name
+        self.credential = credential
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ceremonyId = "ceremony_id"
+        case name = "name"
+        case credential = "credential"
+    }
 }
 
 /// SecretDTO for API responses - VALUE IS NEVER EXPOSED
@@ -22888,6 +23346,11 @@ public struct RefRouteType: RawRepresentable, Codable, Hashable, Sendable {
     /// RefRouteTypeURL routes a site path to another (/docs/api-files →
     /// /docs/api/sdk/files). Alias and target are literal paths, not refs.
     public static let url = RefRouteType(rawValue: "url")
+    /// RefRouteTypeNamespace moves a whole namespace: alias "infsh", target
+    /// "maku". Every app, agent and skill ref under the alias resolves under
+    /// the target when no route of its own matches, and the alias stays
+    /// reserved so no team can take the old handle.
+    public static let namespace = RefRouteType(rawValue: "namespace")
 }
 
 public struct RefRouteMode: RawRepresentable, Codable, Hashable, Sendable {
@@ -23207,6 +23670,8 @@ public struct NotificationType: RawRepresentable, Codable, Hashable, Sendable {
     /// Form notifications, to a form's owner when the form asks for them
     public static let formSubmission = NotificationType(rawValue: "form_submission")
     public static let formDigest = NotificationType(rawValue: "form_digest")
+    /// Trigger notifications, to a trigger's owner
+    public static let triggerPaused = NotificationType(rawValue: "trigger_paused")
 }
 
 /// NotificationStatus represents the status of a notification
