@@ -38,7 +38,11 @@ jobs:
 
       - name: Install tools
         run: |
-          go install github.com/inference-sh/gotypegen/cmd/gotypegen@latest
+          # The gotypegen version decides the output (field optionality included),
+          # so use the one api pins (GOTYPEGEN_VERSION in api's Makefile), never @latest.
+          v=$(sed -n 's/^GOTYPEGEN_VERSION := *//p' api/Makefile)
+          test -n "$v" || { echo "GOTYPEGEN_VERSION not found in api/Makefile"; exit 1; }
+          go install "github.com/inference-sh/gotypegen/cmd/gotypegen@$v"
           go install github.com/caarlos0/svu/v2@latest
 
       - name: Set up workspace
