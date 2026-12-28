@@ -4,10 +4,12 @@ package models
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -1349,6 +1351,11 @@ type EngineIdentityMigrateRequest struct {
 type EngineRegisterResponse struct {
 	EngineID string            `json:"engine_id"`
 	Workers  []AllocatedWorker `json:"workers"`
+	// SizedSandboxes: the API put this engine on sized sandboxes (setting
+	// sandboxes.sized_engines, INF-1158). Only then does the engine say
+	// EngineCapabilitySizedSandboxes and take a sandbox_start with no
+	// worker; an engine that does not know the field stays on slots.
+	SizedSandboxes bool `json:"sized_sandboxes,omitempty"`
 }
 
 // AllocatedWorker is the minimal info engine needs from a register response.
@@ -1757,6 +1764,12 @@ type ApiKeyDTO struct {
 	// account, so these are what show who made it.
 	CreatedBy string             `json:"created_by"`
 	Creator   *TeamMemberUserDTO `json:"creator,omitempty"`
+	// PausedAt is when the abuse signals paused the key, absent when it is
+	// not paused. A paused key authenticates nothing until its owner
+	// resumes it (POST /apikeys/{id}/resume) or replaces it.
+	PausedAt *time.Time `json:"paused_at,omitempty"`
+	// PausedReason is why: the signal, the address and the route.
+	PausedReason string `json:"paused_reason,omitempty"`
 }
 
 // --------------------
@@ -2448,6 +2461,10 @@ type DeployWarning struct {
 	// Function is the function the warning is about, when it is about one.
 	Function string `json:"function,omitempty"`
 	Message  string `json:"message"`
+	// Action is what clears the warning, when one action does (saving a
+	// provider's key for the workspace: set_secret with Provider and
+	// Workspace).
+	Action *ErrorActionMeta `json:"action,omitempty"`
 }
 
 // LicenseRecordDTO is the API response for a license record.
@@ -3012,6 +3029,14 @@ type ResourceImages struct {
 	// Dark holds the same slots for a dark theme. Nil means the slots above
 	// serve both themes.
 	Dark *ResourceImages `json:"dark,omitempty" yaml:"dark,omitempty"`
+}
+
+// Set takes the card, thumbnail and banner from holds, and keeps the slots
+// it leaves empty.
+func (r *ResourceImages) Set(from ResourceImages) {
+	r.Card = cmp.Or(from.Card, r.Card)
+	r.Thumbnail = cmp.Or(from.Thumbnail, r.Thumbnail)
+	r.Banner = cmp.Or(from.Banner, r.Banner)
 }
 
 // AvailabilityResponse answers "can I use this name?" — for page slugs, team
@@ -3825,6 +3850,15 @@ type CredentialConfigDTO struct {
 	Methods []CredentialMethodDTO `json:"methods,omitempty"`
 }
 
+// ProviderSlug is the slug the config's logins are saved against: Provider,
+// else Slug.
+func (c CredentialConfigDTO) ProviderSlug() string {
+	if c.Provider != "" {
+		return c.Provider
+	}
+	return c.Slug
+}
+
 // CredentialMethodDTO is one way to connect a login to a provider.
 type CredentialMethodDTO struct {
 	// Type is the login it makes: oauth to sign in (through the config's
@@ -4203,7 +4237,10 @@ type EngineDTO struct {
 	// CapacityPolicy is what its owner set for its room from the app:
 	// sandboxes on or off, over-commit, CPU slots. Nil keeps the defaults.
 	CapacityPolicy *EngineCapacityPolicy `json:"capacity_policy,omitempty"`
-	Workers        []*WorkerDTO          `json:"workers"`
+	// Allocation is what the API has given out of the engine and what is
+	// left; only GET /engines/{id} works it out.
+	Allocation *EngineAllocation `json:"allocation,omitempty"`
+	Workers    []*WorkerDTO      `json:"workers"`
 }
 
 // EngineUpdateRequest names the release an engine should install: "stable",
@@ -4319,6 +4356,132 @@ type WorkerRAM struct {
 }
 
 // --------------------
+// source: engine_allocation.go
+// --------------------
+
+// EngineAllocation is what the API has given out of an engine, to apps and
+// to sandboxes, and what is left. A part that limits nothing on the engine
+// is absent.
+type EngineAllocation struct {
+	// AppsBy and SandboxesBy are what a new app worker, or a new sandbox,
+	// takes: CPU and memory by its size, or one CPU slot. SandboxesBy is
+	// absent on an engine that cannot host sandboxes.
+	AppsBy      AllocationUnit `json:"apps_by"`
+	SandboxesBy AllocationUnit `json:"sandboxes_by,omitempty"`
+	// Room is the CPU and memory both kinds share; absent when neither is
+	// checked against it.
+	Room *AllocationRoom `json:"room,omitempty"`
+	// Slots are the CPU slots; absent on an engine without any.
+	Slots *AllocationSlots `json:"slots,omitempty"`
+	// GPUs are the GPUs of the app workers.
+	GPUs *AllocationGPUs `json:"gpus,omitempty"`
+	// SandboxGPUs are the GPUs passed through to sandboxes, by model.
+	SandboxGPUs []AllocationSandboxGPUs `json:"sandbox_gpus,omitempty"`
+	// NewSandboxes is absent on an engine that cannot host sandboxes.
+	NewSandboxes *AllocationNewSandboxes `json:"new_sandboxes,omitempty"`
+	// OtherSandboxes are the sandboxes here that the viewer's own list
+	// leaves out, as a count and a size only; absent when there are none.
+	OtherSandboxes *AllocationOthers `json:"other_sandboxes,omitempty"`
+}
+
+// AllocationUnit is what a new app worker or sandbox takes of an engine.
+type AllocationUnit string
+
+const (
+	AllocationBySize AllocationUnit = "size"
+	AllocationBySlot AllocationUnit = "slot"
+)
+
+// AllocationAmount is an amount of CPU and memory.
+type AllocationAmount struct {
+	VCPUs     float64 `json:"vcpus"`
+	MemoryMiB int64   `json:"memory_mib"`
+}
+
+// AllocationRoom is the CPU and memory apps and sandboxes share: Total is
+// what may be given out, over-commit included, and Free what is left of
+// it, never below 0.
+type AllocationRoom struct {
+	Total     AllocationAmount `json:"total"`
+	Apps      AllocationAmount `json:"apps"`
+	Sandboxes AllocationAmount `json:"sandboxes"`
+	Free      AllocationAmount `json:"free"`
+	// CPUOvercommit and MemoryOvercommit are the ratios in force: the
+	// owner's, else the platform's.
+	CPUOvercommit    float64 `json:"cpu_overcommit"`
+	MemoryOvercommit float64 `json:"memory_overcommit"`
+	// KeptForSystem and KeptForGPUs are kept back for the machine itself
+	// and for GPU work: real CPUs and memory, not part of Total.
+	KeptForSystem *AllocationAmount `json:"kept_for_system,omitempty"`
+	KeptForGPUs   *AllocationAmount `json:"kept_for_gpus,omitempty"`
+}
+
+// AllocationSlots are an engine's CPU slots. A paused sandbox still holds
+// its slot.
+type AllocationSlots struct {
+	Total     int `json:"total"`
+	Apps      int `json:"apps"`
+	Sandboxes int `json:"sandboxes"`
+	Free      int `json:"free"`
+}
+
+// AllocationGPUs are the GPUs of an engine's app workers.
+type AllocationGPUs struct {
+	Total int `json:"total"`
+	Apps  int `json:"apps"`
+	Free  int `json:"free"`
+}
+
+// AllocationSandboxGPUs are the GPUs of one model an engine passes through
+// to sandboxes.
+type AllocationSandboxGPUs struct {
+	Model     string `json:"model"`
+	Total     int    `json:"total"`
+	Sandboxes int    `json:"sandboxes"`
+	Free      int    `json:"free"`
+}
+
+// AllocationTakes is which new sandboxes an engine's options let in.
+type AllocationTakes string
+
+const (
+	AllocationTakesAny  AllocationTakes = "any"
+	AllocationTakesGPU  AllocationTakes = "gpu"
+	AllocationTakesNone AllocationTakes = "none"
+)
+
+// AllocationRefusal is why an engine takes no new sandbox now.
+type AllocationRefusal string
+
+const (
+	AllocationRefusedOff        AllocationRefusal = "off"
+	AllocationRefusedNotRunning AllocationRefusal = "not_running"
+	AllocationRefusedDiskLow    AllocationRefusal = "disk_low"
+	AllocationRefusedNoRoom     AllocationRefusal = "no_room"
+	AllocationRefusedNoSlot     AllocationRefusal = "no_slot"
+	AllocationRefusedNoGPU      AllocationRefusal = "no_gpu"
+)
+
+// AllocationNewSandboxes is what becomes of a new sandbox: whether the
+// options let it in, and how many more of Size, the default one, fit now.
+// Fits is 0 when Refused is set. The pool's quota and the team's limits,
+// which are no engine's, are not counted.
+type AllocationNewSandboxes struct {
+	Takes   AllocationTakes   `json:"takes"`
+	Fits    int               `json:"fits"`
+	Size    AllocationAmount  `json:"size"`
+	Refused AllocationRefusal `json:"refused,omitempty"`
+}
+
+// AllocationOthers are sandboxes the viewer may not see: how many, and what
+// they hold together (a paused one is counted and holds nothing).
+type AllocationOthers struct {
+	Count     int     `json:"count"`
+	VCPUs     float64 `json:"vcpus"`
+	MemoryMiB int64   `json:"memory_mib"`
+}
+
+// --------------------
 // source: engine_capabilities.go
 // --------------------
 
@@ -4369,7 +4532,9 @@ const (
 	// holds no worker, sized by the start, and refuses one it has no room
 	// for (SandboxBoxReasonNoRoom). The API then places sandboxes there by
 	// size, against the engine's capacity, instead of leasing a worker
-	// (INF-1158).
+	// (INF-1158). Only an engine the API put on sized sandboxes says it
+	// (EngineRegisterResponse.SizedSandboxes), and the API keeps it only of
+	// an engine setting sandboxes.sized_engines names.
 	EngineCapabilitySizedSandboxes EngineCapability = "sized_sandboxes"
 	// EngineCapabilitySizedWorkers: the engine registers no CPU slots
 	// (EngineRegisterRequest.SizedWorkers) and makes a CPU app worker when a
@@ -4453,11 +4618,24 @@ const (
 	// alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
 	// boxes hold no CPU or RAM of its capacity.
 	EngineCapabilitySandboxPause EngineCapability = "sandbox_pause"
+	// EngineCapabilitySandboxDiskPolicy: the engine's boxd takes the
+	// policy its host's disk is given out to boxes by
+	// (WSEventSandboxDiskPolicy), and the engine reports that disk with
+	// the policy in force in its capacity (EngineCapacity.SandboxDisk).
+	// An engine without it is sent none and runs boxd's defaults.
+	EngineCapabilitySandboxDiskPolicy EngineCapability = "sandbox_disk_policy"
 	// EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
 	// box track its dirty pages when the resume asks
 	// (WsSandboxPausePayload.TrackDirty), and its next pause then writes
 	// only those instead of its whole memory.
 	EngineCapabilitySandboxRepauseDiff EngineCapability = "sandbox_repause_diff"
+	// EngineCapabilitySandboxPrewarm: the engine's boxd keeps templates,
+	// snapshots of a box of an image and size booted, prewarmed and frozen
+	// before it was any sandbox's, and starts a box from one in place of
+	// a boot when the start says it may (WsSandboxStartPayload.Prewarm).
+	// The engine builds a template the first time one is asked for and
+	// boots that box; Firecracker only.
+	EngineCapabilitySandboxPrewarm EngineCapability = "sandbox_prewarm"
 	// EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
 	// through to a box (sandbox_start's gpu), from the ones it reports in
 	// EngineCapacity.SandboxGPUs. The API counts which are taken; the
@@ -4546,9 +4724,13 @@ type EngineCapacity struct {
 	// memory: all it has for them, taken or not. They are not in GPUs, which are the ones its app workers
 	// use: a GPU is one or the other.
 	SandboxGPUs []CapacitySandboxGPU `json:"sandbox_gpus,omitempty"`
-	Reserve     CapacityAmount       `json:"reserve"`
-	Allocatable CapacityAmount       `json:"allocatable"`
-	Committed   CapacityAmount       `json:"committed"`
+	// SandboxDisk is the filesystem the engine's boxes have their disks
+	// on, from its boxd; nil from an engine without
+	// EngineCapabilitySandboxDiskPolicy, and when its boxd did not answer.
+	SandboxDisk *SandboxDisk   `json:"sandbox_disk,omitempty"`
+	Reserve     CapacityAmount `json:"reserve"`
+	Allocatable CapacityAmount `json:"allocatable"`
+	Committed   CapacityAmount `json:"committed"`
 	// CommittedApps is the apps' part of Committed: the CPU quota of the
 	// workers running an app and the memory their containers use. Workers
 	// are slots registered ahead of time, so an idle one holds nothing
@@ -4603,6 +4785,141 @@ type CapacitySandboxGPU struct {
 	Count int     `json:"count"`
 	Vram  int64   `json:"vram,omitempty"`
 	Type  GPUType `json:"type,omitempty"`
+}
+
+// SandboxDiskPolicy is how an engine's boxd gives out its host's disk to
+// boxes: the engine's boxd.DiskPolicy, field for field. The API decides it
+// per engine (setting sandboxes.disk_policy) and sends it
+// (WSEventSandboxDiskPolicy); boxd enforces it and keeps the last one
+// across its restarts. The zero value is the rule from before there was a
+// policy: every box promised all its disk may still take, 2 GiB kept
+// free, no box frozen, kept disks dropped for a start that needs the room.
+//
+// A box's disk and scratch drive are sparse files that take the host's
+// disk as the guest writes. A start, or a resume, fits when
+//
+//	(what it may still take + what every running box may still take)
+//	    * 100 / OvercommitPercent
+//	  + a console per box + ReserveMiB  <=  free
+type SandboxDiskPolicy struct {
+	// OvercommitPercent divides what the boxes may still take: 100
+	// promises all of it, 200 half. 0 is 100.
+	OvercommitPercent int `json:"overcommit_percent,omitempty"`
+	// ReserveMiB is kept free: under it nothing starts, resumes or pauses,
+	// unused base images go and paused boxes give their memory up, the
+	// longest paused first. 0 is DefaultSandboxDiskReserveMiB.
+	ReserveMiB int64 `json:"reserve_mib,omitempty"`
+	// CriticalMiB, under ReserveMiB: with less free, every running box
+	// whose disk grew since boxd's last look is frozen until ReserveMiB
+	// is free again. 0 freezes none.
+	CriticalMiB int64 `json:"critical_mib,omitempty"`
+	// Kept is whether boxd drops kept disks on its own when room is
+	// short: SandboxDiskKeptEvict (the longest stopped first) or
+	// SandboxDiskKeptHold (never: they go when the API has them dropped).
+	// "" is SandboxDiskKeptEvict.
+	Kept SandboxDiskKept `json:"kept,omitempty"`
+}
+
+// Normal is p with its defaults filled in: what an engine reports as the
+// policy in force (SandboxDisk.Policy).
+func (p SandboxDiskPolicy) Normal() SandboxDiskPolicy {
+	if p.OvercommitPercent == 0 {
+		p.OvercommitPercent = 100
+	}
+	if p.ReserveMiB == 0 {
+		p.ReserveMiB = int64(DefaultSandboxDiskReserveMiB)
+	}
+	if p.Kept == "" {
+		p.Kept = SandboxDiskKeptEvict
+	}
+	return p
+}
+
+// Valid checks p, defaults and all, as boxd does.
+func (p SandboxDiskPolicy) Valid() error {
+	p = p.Normal()
+	var errs []error
+	if p.OvercommitPercent < 100 || p.OvercommitPercent > int(MaxSandboxDiskOvercommit) {
+		errs = append(errs, fmt.Errorf("overcommit_percent %d is out of 100..%d", p.OvercommitPercent, MaxSandboxDiskOvercommit))
+	}
+	if p.ReserveMiB < int64(MinSandboxDiskReserveMiB) {
+		errs = append(errs, fmt.Errorf("reserve_mib %d is under %d", p.ReserveMiB, MinSandboxDiskReserveMiB))
+	}
+	if p.CriticalMiB < 0 || p.CriticalMiB >= p.ReserveMiB {
+		errs = append(errs, fmt.Errorf("critical_mib %d is not in 0..reserve_mib (%d)", p.CriticalMiB, p.ReserveMiB))
+	}
+	if p.Kept != SandboxDiskKeptEvict && p.Kept != SandboxDiskKeptHold {
+		errs = append(errs, fmt.Errorf("kept %q is neither %s nor %s", p.Kept, SandboxDiskKeptEvict, SandboxDiskKeptHold))
+	}
+	return errors.Join(errs...)
+}
+
+// SandboxDiskKept is SandboxDiskPolicy.Kept.
+type SandboxDiskKept string
+
+const (
+	SandboxDiskKeptEvict SandboxDiskKept = "evict"
+	SandboxDiskKeptHold  SandboxDiskKept = "hold"
+)
+
+// SandboxDiskLimit bounds a field of SandboxDiskPolicy.
+type SandboxDiskLimit int64
+
+// A SandboxDiskPolicy's bounds and defaults, boxd's own.
+const (
+	DefaultSandboxDiskReserveMiB SandboxDiskLimit = 2 << 10
+	MinSandboxDiskReserveMiB     SandboxDiskLimit = 1 << 10
+	MaxSandboxDiskOvercommit     SandboxDiskLimit = 1000
+)
+
+// SandboxDisk is the filesystem an engine's boxes have their disks on, as
+// its boxd reports it (EngineCapacity.SandboxDisk): what is free, the
+// policy in force, and what the boxes hold and are promised. boxd is the
+// host's: the numbers are of every engine's boxes on it. Bytes held are
+// blocks on the filesystem, sizes are the files' lengths. The counters
+// are since that boxd started.
+type SandboxDisk struct {
+	SizeBytes int64 `json:"size_bytes"`
+	FreeBytes int64 `json:"free_bytes"`
+	// Policy is the one in force, defaults filled in.
+	Policy SandboxDiskPolicy `json:"policy"`
+	// State is "ok", "low" (less than the policy's reserve is free) or
+	// "critical" (less than its critical level).
+	State string `json:"state"`
+	// Boxes run (or start, or resume); LogicalBytes are their disks' and
+	// scratch drives' sizes, HeldBytes what those hold. PromisedBytes is
+	// what a start counts for them under the policy, PromisedFullBytes
+	// what it would at 100 percent.
+	Boxes             int   `json:"boxes"`
+	LogicalBytes      int64 `json:"logical_bytes"`
+	HeldBytes         int64 `json:"held_bytes"`
+	PromisedBytes     int64 `json:"promised_bytes"`
+	PromisedFullBytes int64 `json:"promised_full_bytes"`
+	// Paused boxes are promised nothing; PausedBytes is what their disks,
+	// scratch drives and memory hold. SnapshotBytes is what the memory
+	// files of the boxes that run hold.
+	Paused        int   `json:"paused"`
+	PausedBytes   int64 `json:"paused_bytes"`
+	SnapshotBytes int64 `json:"snapshot_bytes"`
+	// KeptDisks are every engine's on the host, snapshots among them.
+	KeptDisks  int   `json:"kept_disks"`
+	KeptBytes  int64 `json:"kept_bytes"`
+	ImageBytes int64 `json:"image_bytes"`
+	// Frozen are the boxes boxd holds frozen now, by box id;
+	// FrozenSandboxes the reporting engine's sandboxes among them.
+	Frozen          []string `json:"frozen,omitempty"`
+	FrozenSandboxes []string `json:"frozen_sandboxes,omitempty"`
+	// Refused: starts, resumes and pauses refused for room. RefusedFull:
+	// those that did not fit at 100 percent, refused or not, so the
+	// difference is what the overcommit let in.
+	Refused     int64 `json:"refused"`
+	RefusedFull int64 `json:"refused_full"`
+	// What gave way for room: paused boxes ended, kept disks dropped,
+	// base images removed; and Froze, the times a box was frozen.
+	EvictedPaused int64 `json:"evicted_paused"`
+	EvictedKept   int64 `json:"evicted_kept"`
+	RemovedImages int64 `json:"removed_images"`
+	Froze         int64 `json:"froze"`
 }
 
 // EngineCapacityPolicy is what the engine's owner set for its room from the
@@ -4861,6 +5178,11 @@ const (
 	// the account.
 	ErrorCodeAccountDeactivated ErrorCode = "account_deactivated"
 	ErrorCodeAccountBanned      ErrorCode = "account_banned"
+	// ErrorCodeAPIKeyPaused (403): the API key was paused after a request
+	// with it spent its account's suspicion budget (abuse signals: a decoy
+	// route, mostly). Its owner resumes it, or creates a new key, from the
+	// web app with a step-up.
+	ErrorCodeAPIKeyPaused ErrorCode = "api_key_paused"
 	// ErrorCodeSSORequired (403): the account's organization enforces its
 	// SAML single sign-on, so a sign-in by any other method (magic link,
 	// OAuth) is refused. Sign in through the organization's SSO.
@@ -4910,7 +5232,7 @@ const (
 	// meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
 	// them to the login (POST /credentials/{provider}/scopes) mends it.
 	ErrorCodeMCPInsufficientScope ErrorCode = "mcp_insufficient_scope"
-	// Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
+	// Admin elevation (POST /auth/elevate). AdminSessionRequired (403): a
 	// platform admin's credential that carries no admin power reached an
 	// admin route; a CLI login gets it by elevating. CLISessionRequired
 	// (403): only a CLI login may ask to be elevated. AdminRequired (403):
@@ -5072,11 +5394,69 @@ type VisibilityNotAllowedMeta struct {
 // credential does not hold. The detail says what would hold it.
 type ScopeRefusedMeta struct {
 	RequiredScope Scope `json:"required_scope"`
+	// Action is what clears the refusal, when the caller can act on it:
+	// grant_scope (add RequiredScope to this credential: a CLI login's
+	// scope grant, an API key's holder at /settings/keys/<id>) or login
+	// (sign in as the account holder, or approve the login again with
+	// RequiredScope). Empty when nothing the caller does would help.
+	Action ErrorAction `json:"action,omitempty"`
 	// APIKeyID is the id of the API key the request was made with, when it
 	// was one and the scope is one a key may hold (insufficient_scope): its
 	// holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
 	// for another credential.
 	APIKeyID string `json:"api_key_id,omitempty"`
+}
+
+// ErrorAction is the one thing a caller can do to clear an error
+// (ErrorActionMeta.Action, ScopeRefusedMeta.Action). The detail says it in
+// plain words; a client renders the action its own way (a button, a
+// command it prints). The set is closed: a client that does not know a
+// value shows the detail.
+type ErrorAction string
+
+const (
+	// ErrorActionGrantScope: add RequiredScope to the credential the
+	// request was made with (a CLI login's scope grant, POST
+	// /device/auth/grant; an API key's holder adds it to the key).
+	ErrorActionGrantScope ErrorAction = "grant_scope"
+	// ErrorActionElevateAdmin: a platform admin's CLI login asks for admin
+	// access (POST /auth/elevate) and approves it from their own sign-in.
+	ErrorActionElevateAdmin ErrorAction = "elevate_admin"
+	// ErrorActionLogin: sign in again (a new CLI login, or the account
+	// holder's own sign-in). With RequiredScope, approve that scope on it.
+	ErrorActionLogin ErrorAction = "login"
+	// ErrorActionUpdateCLI: update the CLI on Remote (its daemon) to
+	// MinVersion or later; with no Remote, the caller's own CLI.
+	ErrorActionUpdateCLI ErrorAction = "update_cli"
+	// ErrorActionSetSecret: save the secret Secret, or with Provider a key
+	// for that provider; Workspace saves it for the workspace rather than
+	// the person.
+	ErrorActionSetSecret ErrorAction = "set_secret"
+	// ErrorActionConnectMCP: connect the MCP server Server from the
+	// workspace once, so its tools are listed.
+	ErrorActionConnectMCP ErrorAction = "connect_mcp"
+)
+
+// ErrorActionMeta is the meta of an error, or the action of a warning or
+// finding, that one action clears: the action and what it takes. Only the
+// fields the action names are set.
+type ErrorActionMeta struct {
+	Action ErrorAction `json:"action"`
+	// RequiredScope: grant_scope, login.
+	RequiredScope Scope `json:"required_scope,omitempty"`
+	// Secret: set_secret, the secret's name (OPENAI_API_KEY).
+	Secret string `json:"secret,omitempty"`
+	// Provider: set_secret, the provider whose key to save.
+	Provider string `json:"provider,omitempty"`
+	// Workspace: set_secret, save it as the workspace's, not the person's.
+	Workspace bool `json:"workspace,omitempty"`
+	// Server: connect_mcp, the server's slug.
+	Server string `json:"server,omitempty"`
+	// Remote: update_cli, the remote whose CLI is too old (its id), empty
+	// for the caller's own CLI.
+	Remote string `json:"remote,omitempty"`
+	// MinVersion: update_cli, the first version that does it.
+	MinVersion string `json:"min_version,omitempty"`
 }
 
 // MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
@@ -6974,7 +7354,8 @@ type RemoteRegisterRequest struct {
 	// Harnesses are the agent CLIs the daemon discovered on the machine. The
 	// api reconciles them into Profiles — one row per harness the remote can
 	// serve. It never carries a credential: LoggedIn is only a hint the daemon
-	// derived from whether a vendor auth file exists.
+	// derived from whether a vendor auth file exists. Left out, the profiles
+	// stay as they are (ReconcileProfiles).
 	Harnesses []HarnessInfo `json:"harnesses,omitempty"`
 }
 
@@ -7418,6 +7799,10 @@ const (
 	// loaded; the engine stopped the box, keeping its disk as a stop does.
 	// The API starts the sandbox cold (a new generation).
 	SandboxBoxReasonResumeFailed SandboxBoxReason = "resume_failed"
+	// SandboxBoxReasonEvicted, on stopped: the engine's host ended the
+	// paused box to make room for a box that starts or resumes there. Its
+	// memory is gone; its disk is kept as a stop keeps it.
+	SandboxBoxReasonEvicted SandboxBoxReason = "evicted"
 )
 
 // WsSandboxStartPayload is sandbox_start, API to engine: boot one box on a
@@ -7452,6 +7837,17 @@ type WsSandboxStartPayload struct {
 	// engine with EngineCapabilitySandboxGPUs; the API has counted them
 	// free.
 	GPU *CapacitySandboxGPU `json:"gpu,omitempty"`
+	// Prewarm: the box may start from the engine's template of its image
+	// and size in place of a boot (sandbox.startKind decides: a start on
+	// a new disk, of a size SettingsKeySandboxPrewarm names). Only sent
+	// to an engine with EngineCapabilitySandboxPrewarm, which boots the
+	// box all the same when it has no template for it and says which it
+	// did (WsSandboxStatusPayload.Start).
+	Prewarm bool `json:"prewarm,omitempty"`
+	// PrewarmMaxAgeSeconds, with Prewarm: the engine builds a template
+	// older than this anew once the box has started from it
+	// (SettingsKeySandboxPrewarmMaxAge). 0 keeps one of any age.
+	PrewarmMaxAgeSeconds int64 `json:"prewarm_max_age_seconds,omitempty"`
 }
 
 // WsSandboxStopPayload is sandbox_stop, API to engine.
@@ -7518,6 +7914,12 @@ type WsSandboxStatusPayload struct {
 	Image json.RawMessage `json:"image,omitempty"`
 	// Pause is what the pause took, with paused.
 	Pause *SandboxPauseInfo `json:"pause,omitempty"`
+	// Start, with running, is how the box was started: "template" (from
+	// the engine's template) or "cold" (booted), and
+	// StartMillis how long the engine's box start took. Absent from an
+	// engine that predates them, and for a box that resumed.
+	Start       string `json:"start,omitempty"`
+	StartMillis int64  `json:"start_millis,omitempty"`
 }
 
 // SandboxReport is one box in EngineTelemetry.Sandboxes: the whole set each
@@ -7563,6 +7965,11 @@ type StartSandboxRequest struct {
 	// kept disk stays valid; a disk made over the old image is dropped,
 	// and it starts on a new one.
 	UpgradeImage bool `json:"upgrade_image,omitempty"`
+	// WaitForStartSlot: past the plan's sandbox starts a minute
+	// (sandbox_starts_per_min), the start waits instead of being refused.
+	// The sandbox stays pending ("waiting for a start slot") and starts
+	// when the next minute's slot frees. Agents' sandbox_start sets it.
+	WaitForStartSlot bool `json:"wait_for_start_slot,omitempty"`
 }
 
 // StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
@@ -7583,7 +7990,7 @@ type StopSandboxRequest struct {
 type CreateSandboxRequest struct {
 	Name      string `json:"name"`
 	VCPUs     int    `json:"vcpus,omitempty"`      // default 2; at most the plan's largest sandbox (sandbox_max_vcpus)
-	MemoryMiB int64  `json:"memory_mib,omitempty"` // default 4096; at most the plan's largest sandbox (sandbox_max_vcpus)
+	MemoryMiB int64  `json:"memory_mib,omitempty"` // default 4096; at most 2 GiB per vCPU of the plan's largest sandbox (sandbox_max_vcpus)
 	DiskMiB   int64  `json:"disk_mib,omitempty"`   // default 10240, max 51200 (or big_disk_max_mib, GET /sandboxes/limits)
 	// Infra is whose engines the sandbox runs on: cloud (the default),
 	// private (the workspace's own engines that host sandboxes, where it
@@ -7614,6 +8021,12 @@ type CreateSandboxRequest struct {
 	// (false): a stop drops the disk, and the next start begins on a new
 	// one from the image, with the same id and remote.
 	KeepDisk bool `json:"keep_disk,omitempty"`
+	// WaitForStartSlot: past the plan's sandbox starts a minute
+	// (sandbox_starts_per_min), the sandbox is made anyway and waits,
+	// pending ("waiting for a start slot"), until the next minute's slot
+	// frees, instead of the create being refused (429). The plan's other
+	// limits still refuse. Agents' sandbox_create sets it.
+	WaitForStartSlot bool `json:"wait_for_start_slot,omitempty"`
 	// APIScopes is the inference.sh access the box gets beyond running
 	// its remote: reads, apps:execute, files:write and apps:write, cut to
 	// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -7622,8 +8035,8 @@ type CreateSandboxRequest struct {
 	APIScopes []Scope `json:"api_scopes,omitempty"`
 	// Image is which of the platform's sandbox images the box boots: unset
 	// (the sandbox image, images.sandbox) or "desktop" (the sandbox image
-	// with a desktop: Xfce, Chromium, noVNC on port 6080;
-	// images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+	// with a desktop: Xfce, Chromium, and noVNC on port 6080 once
+	// `belt desktop start` runs in the box; images.sandbox_desktop). A sandbox keeps it across upgrade_image,
 	// snapshots and forks. With from_snapshot_id it must match the
 	// snapshot's, or be left unset.
 	Image SandboxImage `json:"image,omitempty"`
@@ -7835,15 +8248,26 @@ type SandboxRange struct {
 	Max     int64 `json:"max"`
 }
 
+// SandboxGPUDefault is the size a sandbox with GPUs takes when it leaves
+// its vCPUs or memory unset.
+type SandboxGPUDefault struct {
+	VCPUs     int64 `json:"vcpus"`
+	MemoryMiB int64 `json:"memory_mib"`
+}
+
 // SandboxLimitsDTO answers GET /sandboxes/limits: the caller's team's plan
 // limits on sandboxes and its use of them, the sizes one sandbox may ask
 // for, and the idle stop's range, in seconds (0 never stops).
 type SandboxLimitsDTO struct {
 	// Limits are the team's plan limits on sandboxes, each of them
 	// (unlimited without a row), as GET /entitlements/usage reports them.
-	Limits    []ResourceUsage `json:"limits"`
-	VCPUSize  SandboxRange    `json:"vcpus_per_sandbox"`
-	MemoryMiB SandboxRange    `json:"memory_mib"`
+	Limits []ResourceUsage `json:"limits"`
+	// VCPUSize's and MemoryMiB's maxes are the plan's largest sandbox's.
+	VCPUSize  SandboxRange `json:"vcpus_per_sandbox"`
+	MemoryMiB SandboxRange `json:"memory_mib"`
+	// GPUDefault is the size a sandbox with GPUs takes for what it leaves
+	// unset, fitted to the plan's largest sandbox.
+	GPUDefault SandboxGPUDefault `json:"gpu_default"`
 	// DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
 	// the largest disk a sandbox may ask for: one above the standard max
 	// runs only on the platform's big-disk engines. Unset, none is set up.
@@ -7858,6 +8282,147 @@ type SandboxLimitsDTO struct {
 	IdleTimeoutMax     int64 `json:"idle_timeout_max"`
 	// DiskKeptFor is how long a stopped sandbox's disk is kept, in seconds.
 	DiskKeptFor int64 `json:"disk_kept_for"`
+}
+
+// --------------------
+// source: sandbox_desktop.go
+// --------------------
+
+// ExecDesktopCommand is the command belt's daemon answers itself, with no
+// process and no shell, for a sandbox's desktop: the run's Args are the
+// action's kind (or "upload"), its Stdin a DesktopAction (or a
+// DesktopUpload) as JSON. Only a sandbox's daemon answers it.
+const ExecDesktopCommand ExecCommand = "belt:desktop"
+
+// DesktopActionKind is what a desktop action does.
+type DesktopActionKind string
+
+const (
+	// DesktopActionScreenshot takes a screenshot (of Region, when set).
+	DesktopActionScreenshot DesktopActionKind = "screenshot"
+	// DesktopActionMove moves the pointer to X, Y.
+	DesktopActionMove DesktopActionKind = "move"
+	// DesktopActionClick clicks Button Count times, at X, Y when set.
+	DesktopActionClick DesktopActionKind = "click"
+	// DesktopActionDown presses Button and holds it, at X, Y when set.
+	DesktopActionDown DesktopActionKind = "down"
+	// DesktopActionUp releases Button, at X, Y when set.
+	DesktopActionUp DesktopActionKind = "up"
+	// DesktopActionDrag presses the left button at X, Y, moves to ToX, ToY and
+	// releases it.
+	DesktopActionDrag DesktopActionKind = "drag"
+	// DesktopActionScroll turns the wheel Amount clicks in Direction, at X, Y
+	// when set.
+	DesktopActionScroll DesktopActionKind = "scroll"
+	// DesktopActionType types Text.
+	DesktopActionType DesktopActionKind = "type"
+	// DesktopActionKey presses Keys, Repeat times or held for HoldMs.
+	DesktopActionKey DesktopActionKind = "key"
+)
+
+// DesktopAction is one action on a sandbox's desktop. Each kind reads its
+// own fields.
+type DesktopAction struct {
+	Kind DesktopActionKind `json:"kind"`
+	// X, Y: where, in screenshot pixels. Required by move and drag;
+	// click, down, up and scroll act where the pointer is when unset.
+	X *int `json:"x,omitempty"`
+	Y *int `json:"y,omitempty"`
+	// ToX, ToY: where a drag ends.
+	ToX *int `json:"to_x,omitempty"`
+	ToY *int `json:"to_y,omitempty"`
+	// Button: left (default), middle or right. click, down, up.
+	Button string `json:"button,omitempty"`
+	// Count: clicks, 1 (default) to 3 (a double or triple click).
+	Count int `json:"count,omitempty"`
+	// Direction: up, down, left or right. scroll.
+	Direction string `json:"direction,omitempty"`
+	// Amount: wheel clicks, 1 to 50 (default 3). scroll.
+	Amount int `json:"amount,omitempty"`
+	// Text: what type types.
+	Text string `json:"text,omitempty"`
+	// Keys: for key, xdotool key names, combos joined by + and several
+	// separated by spaces ("ctrl+l", "Return", "ctrl+shift+t"); for click
+	// and scroll, modifiers held during it ("shift", "ctrl").
+	Keys string `json:"keys,omitempty"`
+	// Repeat: how many times key presses Keys, 1 (default) to 50.
+	Repeat int `json:"repeat,omitempty"`
+	// HoldMs: key holds Keys down this long, up to 10000 ms, in place of a
+	// press.
+	HoldMs int `json:"hold_ms,omitempty"`
+	// Region: screenshot only this part of the screen, in screenshot
+	// pixels, at up to MaxSide on its long side (a zoom).
+	Region *DesktopRegion `json:"region,omitempty"`
+	// Screenshot: also return a screenshot taken after the action.
+	Screenshot bool `json:"screenshot,omitempty"`
+	// MaxSide: the long side of the screenshot and of the coordinate space,
+	// in pixels (DesktopDefaultMaxSide when unset; at most the screen's).
+	MaxSide int `json:"max_side,omitempty"`
+}
+
+// DesktopRegion is a rectangle on the screen, in screenshot pixels.
+type DesktopRegion struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// DesktopSize is a width and height in pixels.
+type DesktopSize struct {
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// DesktopPoint is a position in screenshot pixels.
+type DesktopPoint struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
+// DesktopResult is what a desktop action answers: the facts every action
+// reports, and the screenshot when one was taken.
+type DesktopResult struct {
+	// Screen is the real screen's size; Image the coordinate space every
+	// x and y is in (the screen scaled to MaxSide).
+	Screen DesktopSize `json:"screen"`
+	Image  DesktopSize `json:"image"`
+	// Cursor is where the pointer is after the action.
+	Cursor DesktopPoint `json:"cursor"`
+	// Started: the desktop was not running and was started for this action.
+	Started bool `json:"started,omitempty"`
+	// Resumed: the sandbox was paused and was resumed for this action.
+	Resumed bool `json:"resumed,omitempty"`
+	// Screenshot is the screenshot, when the action took one.
+	Screenshot *DesktopScreenshot `json:"screenshot,omitempty"`
+}
+
+// DesktopScreenshot is a screenshot an action took: a JPEG of W by H
+// pixels, Size bytes.
+type DesktopScreenshot struct {
+	W           int    `json:"w"`
+	H           int    `json:"h"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"content_type"`
+	// Data is the image, base64, in a REST answer.
+	Data string `json:"data,omitempty"`
+}
+
+// DesktopUpload is the input of the run that uploads an action's screenshot
+// (Args DesktopUploadArg): the action's run, whose screenshot the box
+// keeps until then, and the upload URL minted for its size.
+type DesktopUpload struct {
+	Shot string `json:"shot"`
+	URL  string `json:"url"`
+}
+
+// DesktopTypes is a phantom type for gotypegen dependency tracing: the
+// desktop's request, answer and enum for the SDKs and belt.
+type DesktopTypes struct {
+	_action DesktopAction
+	_result DesktopResult
+	_kind   DesktopActionKind
+	_upload DesktopUpload
 }
 
 // --------------------
@@ -8112,6 +8677,9 @@ type SDKTypes struct {
 	// EngineCapacityPolicy's fields are plain numbers, so their bounds are
 	// rooted here for clients to check against before a write.
 	_engineCapacityLimit EngineCapacityLimit
+	// SandboxDiskPolicy's fields are plain numbers too: its bounds and
+	// defaults are rooted here for its Normal and Valid.
+	_sandboxDiskLimit SandboxDiskLimit
 	// CredentialDTO.Provider is a plain string, so the provider enum is rooted
 	// here or its constants never reach the SDKs.
 	_credentialProvider CredentialProvider
@@ -8298,6 +8866,7 @@ type SDKTypes struct {
 	_teamRoleRequiredMeta  TeamRoleRequiredMeta
 	_publishQuarantined    PublishQuarantinedMeta
 	_scopeRefusedMeta      ScopeRefusedMeta
+	_errorActionMeta       ErrorActionMeta
 	_mcpInsufficientScope  MCPInsufficientScopeMeta
 	_paymentMethodReqdMeta PaymentMethodRequiredMeta
 	_inOtherWorkspaceMeta  InOtherWorkspaceMeta
@@ -8889,6 +9458,11 @@ type BoundSecret struct {
 	// value filled in. false: the request already carried the login, and
 	// the host's answer stands.
 	Resend bool `json:"resend,omitempty"`
+	// TokenVersion is which of its login's tokens Value is
+	// (Credential.TokenVersion); 0 for a value no login's token versions.
+	// The gateway names it back when a host refuses a request carrying
+	// Value (EgressResolveRequest.TokenVersion).
+	TokenVersion int64 `json:"token_version,omitempty"`
 	// H2: the value's provider is used over HTTP/2 (gRPC; the recipe's
 	// AuthMethod.Transport, BoundKey.H2). The gateway offers a sandbox h2
 	// only at the hosts of such a binding, and HTTP/1.1 alone at every
@@ -9231,6 +9805,12 @@ type EgressResolveRequest struct {
 	// binding Name's placeholder unswapped at Host (an engine-reported
 	// reason).
 	NotSwapped EgressNotSwappedReason `json:"not_swapped,omitempty"`
+	// TokenVersion is, for a host_rejected fetch, the TokenVersion of the
+	// value the refused request carried; 0 when the gateway did not say.
+	TokenVersion int64 `json:"token_version,omitempty"`
+	// Status is, for a host_rejected fetch, the host's answer (401, 403);
+	// 0 when the gateway did not say.
+	Status int `json:"status,omitempty"`
 }
 
 // EgressResolveResponse is the values asked for as dispatch sends
@@ -10513,6 +11093,11 @@ const (
 	// EngineCapabilitySandboxPause.
 	WSEventSandboxPause  WSEventType = "sandbox_pause"
 	WSEventSandboxResume WSEventType = "sandbox_resume"
+	// WSEventSandboxDiskPolicy is API → engine (SandboxDiskPolicy): the
+	// policy its boxd gives out its host's disk by, only to an engine with
+	// EngineCapabilitySandboxDiskPolicy, whenever the policy it reports in
+	// force (EngineCapacity.SandboxDisk) is not the one wanted of it.
+	WSEventSandboxDiskPolicy WSEventType = "sandbox_disk_policy"
 )
 
 // WsSandboxDropDiskPayload names the sandbox whose kept disk the engine
@@ -10740,12 +11325,13 @@ type WsRemoteUpdating struct {
 // system snapshot with live CPU, RAM and disk usage, the way engines send
 // telemetry; the server stores it on the remote. Every few minutes a beat
 // also carries the harnesses rediscovered, with each one's account and plan
-// limits freshly probed; the server reconciles them into profiles as at
-// registration.
+// limits freshly probed, and the first beat after the daemon connects carries
+// them as found; the server reconciles them into profiles (ReconcileProfiles:
+// null reports nothing, an empty list none installed).
 type WsRemoteHeartbeatPayload struct {
 	Status     RemoteStatus  `json:"status"`
 	SystemInfo *SystemInfo   `json:"system_info,omitempty"`
-	Harnesses  []HarnessInfo `json:"harnesses,omitempty"`
+	Harnesses  []HarnessInfo `json:"harnesses"`
 }
 
 // WsRemoteExecStart asks the remote to start a command as a durable exec run,
@@ -14204,6 +14790,10 @@ const (
 	// ResourceSandboxMaxVCPUs is the largest sandbox a team may make: its
 	// vCPUs, and memory up to 2 GiB for each.
 	ResourceSandboxMaxVCPUs EntitlementResource = "sandbox_max_vcpus"
+	// ResourceSandboxGPUs is how many GPUs one sandbox may have. No row is
+	// none (LimitClosed): GPU sandboxes are the Enterprise plan's, or a
+	// team's own override.
+	ResourceSandboxGPUs EntitlementResource = "sandbox_gpus"
 	// ResourceSandboxStartsPerMin is how many sandboxes a team may create
 	// or start in a minute.
 	ResourceSandboxStartsPerMin EntitlementResource = "sandbox_starts_per_min"
@@ -14472,6 +15062,9 @@ const (
 	NotificationTypeTaskFailed   NotificationType = "task_failed"
 	// Data export
 	NotificationTypeDataExport NotificationType = "data_export"
+	// Account deletion: sent once, when the deletion is queued. Not gated by
+	// the person's preferences.
+	NotificationTypeAccountDeletion NotificationType = "account_deletion"
 	// System notifications
 	NotificationTypeSystemAlert   NotificationType = "system_alert"
 	NotificationTypeMaintenance   NotificationType = "maintenance"

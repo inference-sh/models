@@ -42,9 +42,11 @@ class InternalToolsConfig(TypedDict, total=False):
     # job_message and job_stop. Only in a chat a person started in the
     # app, for its top-level agent. On unless set to false.
     jobs: Optional[bool]
-    # Credentials offers credentials_search and credentials_ask: the agent
-    # reads which logins the person running it has, finds a provider, and
-    # asks them to connect one in the chat. Opt-in.
+    # Credentials offers credentials_search, credentials_ask and
+    # credentials_save: the agent reads which logins the person running it
+    # has, finds a provider, asks them to connect one in the chat, and saves
+    # a key it obtained in its sandbox as a new login (the person approves
+    # each save; the sandbox sends the key). Opt-in.
     credentials: Optional[bool]
     # View offers view_files: the agent looks at an image, PDF or text file
     # it has the URL of. Only for a model that takes images or files. On
@@ -1192,6 +1194,10 @@ class DeployWarning(TypedDict, total=False):
     # Function is the function the warning is about, when it is about one.
     function: str
     message: str
+    # Action is what clears the warning, when one action does (saving a
+    # provider's key for the workspace: set_secret with Provider and
+    # Workspace).
+    action: Optional[ErrorActionMeta]
 
 # AppStoreListingDTO for API responses
 class AppStoreListingDTO(TypedDict, total=False):
@@ -2128,6 +2134,91 @@ class WorkerRAM(TypedDict, total=False):
     worker_id: str
     total: int
 
+# EngineAllocation is what the API has given out of an engine, to apps and
+# to sandboxes, and what is left. A part that limits nothing on the engine
+# is absent.
+class EngineAllocation(TypedDict, total=False):
+    # AppsBy and SandboxesBy are what a new app worker, or a new sandbox,
+    # takes: CPU and memory by its size, or one CPU slot. SandboxesBy is
+    # absent on an engine that cannot host sandboxes.
+    apps_by: AllocationUnit
+    sandboxes_by: AllocationUnit
+    # Room is the CPU and memory both kinds share; absent when neither is
+    # checked against it.
+    room: Optional[AllocationRoom]
+    # Slots are the CPU slots; absent on an engine without any.
+    slots: Optional[AllocationSlots]
+    # GPUs are the GPUs of the app workers.
+    gpus: Optional[AllocationGPUs]
+    # SandboxGPUs are the GPUs passed through to sandboxes, by model.
+    sandbox_gpus: List[AllocationSandboxGPUs]
+    # NewSandboxes is absent on an engine that cannot host sandboxes.
+    new_sandboxes: Optional[AllocationNewSandboxes]
+    # OtherSandboxes are the sandboxes here that the viewer's own list
+    # leaves out, as a count and a size only; absent when there are none.
+    other_sandboxes: Optional[AllocationOthers]
+
+# AllocationAmount is an amount of CPU and memory.
+class AllocationAmount(TypedDict, total=False):
+    vcpus: float
+    memory_mib: int
+
+# AllocationRoom is the CPU and memory apps and sandboxes share: Total is
+# what may be given out, over-commit included, and Free what is left of
+# it, never below 0.
+class AllocationRoom(TypedDict, total=False):
+    total: AllocationAmount
+    apps: AllocationAmount
+    sandboxes: AllocationAmount
+    free: AllocationAmount
+    # CPUOvercommit and MemoryOvercommit are the ratios in force: the
+    # owner's, else the platform's.
+    cpu_overcommit: float
+    memory_overcommit: float
+    # KeptForSystem and KeptForGPUs are kept back for the machine itself
+    # and for GPU work: real CPUs and memory, not part of Total.
+    kept_for_system: Optional[AllocationAmount]
+    kept_for_gpus: Optional[AllocationAmount]
+
+# AllocationSlots are an engine's CPU slots. A paused sandbox still holds
+# its slot.
+class AllocationSlots(TypedDict, total=False):
+    total: int
+    apps: int
+    sandboxes: int
+    free: int
+
+# AllocationGPUs are the GPUs of an engine's app workers.
+class AllocationGPUs(TypedDict, total=False):
+    total: int
+    apps: int
+    free: int
+
+# AllocationSandboxGPUs are the GPUs of one model an engine passes through
+# to sandboxes.
+class AllocationSandboxGPUs(TypedDict, total=False):
+    model: str
+    total: int
+    sandboxes: int
+    free: int
+
+# AllocationNewSandboxes is what becomes of a new sandbox: whether the
+# options let it in, and how many more of Size, the default one, fit now.
+# Fits is 0 when Refused is set. The pool's quota and the team's limits,
+# which are no engine's, are not counted.
+class AllocationNewSandboxes(TypedDict, total=False):
+    takes: AllocationTakes
+    fits: int
+    size: AllocationAmount
+    refused: AllocationRefusal
+
+# AllocationOthers are sandboxes the viewer may not see: how many, and what
+# they hold together (a paused one is counted and holds nothing).
+class AllocationOthers(TypedDict, total=False):
+    count: int
+    vcpus: float
+    memory_mib: int
+
 # EngineCapabilities is a set of capabilities, kept as a list. Nil and
 # empty are the same: nothing beyond the base contract.
 EngineCapabilities = List["EngineCapability"]
@@ -2152,6 +2243,10 @@ class EngineCapacity(TypedDict, total=False):
     # memory: all it has for them, taken or not. They are not in GPUs, which are the ones its app workers
     # use: a GPU is one or the other.
     sandbox_gpus: List[CapacitySandboxGPU]
+    # SandboxDisk is the filesystem the engine's boxes have their disks
+    # on, from its boxd; nil from an engine without
+    # EngineCapabilitySandboxDiskPolicy, and when its boxd did not answer.
+    sandbox_disk: Optional[SandboxDisk]
     reserve: CapacityAmount
     allocatable: CapacityAmount
     committed: CapacityAmount
@@ -2185,6 +2280,87 @@ class CapacitySandboxGPU(TypedDict, total=False):
     count: int
     vram: int
     type: GPUType
+
+# SandboxDiskPolicy is how an engine's boxd gives out its host's disk to
+# boxes: the engine's boxd.DiskPolicy, field for field. The API decides it
+# per engine (setting sandboxes.disk_policy) and sends it
+# (WSEventSandboxDiskPolicy); boxd enforces it and keeps the last one
+# across its restarts. The zero value is the rule from before there was a
+# policy: every box promised all its disk may still take, 2 GiB kept
+# free, no box frozen, kept disks dropped for a start that needs the room.
+# 
+# A box's disk and scratch drive are sparse files that take the host's
+# disk as the guest writes. A start, or a resume, fits when
+# 
+# 	(what it may still take + what every running box may still take)
+# 	    * 100 / OvercommitPercent
+# 	  + a console per box + ReserveMiB  <=  free
+class SandboxDiskPolicy(TypedDict, total=False):
+    # OvercommitPercent divides what the boxes may still take: 100
+    # promises all of it, 200 half. 0 is 100.
+    overcommit_percent: int
+    # ReserveMiB is kept free: under it nothing starts, resumes or pauses,
+    # unused base images go and paused boxes give their memory up, the
+    # longest paused first. 0 is DefaultSandboxDiskReserveMiB.
+    reserve_mib: int
+    # CriticalMiB, under ReserveMiB: with less free, every running box
+    # whose disk grew since boxd's last look is frozen until ReserveMiB
+    # is free again. 0 freezes none.
+    critical_mib: int
+    # Kept is whether boxd drops kept disks on its own when room is
+    # short: SandboxDiskKeptEvict (the longest stopped first) or
+    # SandboxDiskKeptHold (never: they go when the API has them dropped).
+    # "" is SandboxDiskKeptEvict.
+    kept: SandboxDiskKept
+
+# SandboxDisk is the filesystem an engine's boxes have their disks on, as
+# its boxd reports it (EngineCapacity.SandboxDisk): what is free, the
+# policy in force, and what the boxes hold and are promised. boxd is the
+# host's: the numbers are of every engine's boxes on it. Bytes held are
+# blocks on the filesystem, sizes are the files' lengths. The counters
+# are since that boxd started.
+class SandboxDisk(TypedDict, total=False):
+    size_bytes: int
+    free_bytes: int
+    # Policy is the one in force, defaults filled in.
+    policy: SandboxDiskPolicy
+    # State is "ok", "low" (less than the policy's reserve is free) or
+    # "critical" (less than its critical level).
+    state: str
+    # Boxes run (or start, or resume); LogicalBytes are their disks' and
+    # scratch drives' sizes, HeldBytes what those hold. PromisedBytes is
+    # what a start counts for them under the policy, PromisedFullBytes
+    # what it would at 100 percent.
+    boxes: int
+    logical_bytes: int
+    held_bytes: int
+    promised_bytes: int
+    promised_full_bytes: int
+    # Paused boxes are promised nothing; PausedBytes is what their disks,
+    # scratch drives and memory hold. SnapshotBytes is what the memory
+    # files of the boxes that run hold.
+    paused: int
+    paused_bytes: int
+    snapshot_bytes: int
+    # KeptDisks are every engine's on the host, snapshots among them.
+    kept_disks: int
+    kept_bytes: int
+    image_bytes: int
+    # Frozen are the boxes boxd holds frozen now, by box id;
+    # FrozenSandboxes the reporting engine's sandboxes among them.
+    frozen: List[str]
+    frozen_sandboxes: List[str]
+    # Refused: starts, resumes and pauses refused for room. RefusedFull:
+    # those that did not fit at 100 percent, refused or not, so the
+    # difference is what the overcommit let in.
+    refused: int
+    refused_full: int
+    # What gave way for room: paused boxes ended, kept disks dropped,
+    # base images removed; and Froze, the times a box was frozen.
+    evicted_paused: int
+    evicted_kept: int
+    removed_images: int
+    froze: int
 
 # EngineCapacityPolicy is what the engine's owner set for its room from the
 # app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
@@ -2306,11 +2482,38 @@ class VisibilityNotAllowedMeta(TypedDict, total=False):
 # credential does not hold. The detail says what would hold it.
 class ScopeRefusedMeta(TypedDict, total=False):
     required_scope: Scope
+    # Action is what clears the refusal, when the caller can act on it:
+    # grant_scope (add RequiredScope to this credential: a CLI login's
+    # scope grant, an API key's holder at /settings/keys/<id>) or login
+    # (sign in as the account holder, or approve the login again with
+    # RequiredScope). Empty when nothing the caller does would help.
+    action: ErrorAction
     # APIKeyID is the id of the API key the request was made with, when it
     # was one and the scope is one a key may hold (insufficient_scope): its
     # holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
     # for another credential.
     api_key_id: str
+
+# ErrorActionMeta is the meta of an error, or the action of a warning or
+# finding, that one action clears: the action and what it takes. Only the
+# fields the action names are set.
+class ErrorActionMeta(TypedDict, total=False):
+    action: ErrorAction
+    # RequiredScope: grant_scope, login.
+    required_scope: Scope
+    # Secret: set_secret, the secret's name (OPENAI_API_KEY).
+    secret: str
+    # Provider: set_secret, the provider whose key to save.
+    provider: str
+    # Workspace: set_secret, save it as the workspace's, not the person's.
+    workspace: bool
+    # Server: connect_mcp, the server's slug.
+    server: str
+    # Remote: update_cli, the remote whose CLI is too old (its id), empty
+    # for the caller's own CLI.
+    remote: str
+    # MinVersion: update_cli, the first version that does it.
+    min_version: str
 
 # MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
 # the server, the login provider to add scopes on, the scopes the server's
@@ -3148,6 +3351,11 @@ class StartSandboxRequest(TypedDict, total=False):
     # kept disk stays valid; a disk made over the old image is dropped,
     # and it starts on a new one.
     upgrade_image: bool
+    # WaitForStartSlot: past the plan's sandbox starts a minute
+    # (sandbox_starts_per_min), the start waits instead of being refused.
+    # The sandbox stays pending ("waiting for a start slot") and starts
+    # when the next minute's slot frees. Agents' sandbox_start sets it.
+    wait_for_start_slot: bool
 
 # StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
 class StopSandboxRequest(TypedDict, total=False):
@@ -3197,6 +3405,12 @@ class CreateSandboxRequest(TypedDict, total=False):
     # (false): a stop drops the disk, and the next start begins on a new
     # one from the image, with the same id and remote.
     keep_disk: bool
+    # WaitForStartSlot: past the plan's sandbox starts a minute
+    # (sandbox_starts_per_min), the sandbox is made anyway and waits,
+    # pending ("waiting for a start slot"), until the next minute's slot
+    # frees, instead of the create being refused (429). The plan's other
+    # limits still refuse. Agents' sandbox_create sets it.
+    wait_for_start_slot: bool
     # APIScopes is the inference.sh access the box gets beyond running
     # its remote: reads, apps:execute, files:write and apps:write, cut to
     # what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -3205,8 +3419,8 @@ class CreateSandboxRequest(TypedDict, total=False):
     api_scopes: List[Scope]
     # Image is which of the platform's sandbox images the box boots: unset
     # (the sandbox image, images.sandbox) or "desktop" (the sandbox image
-    # with a desktop: Xfce, Chromium, noVNC on port 6080;
-    # images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+    # with a desktop: Xfce, Chromium, and noVNC on port 6080 once
+    # `belt desktop start` runs in the box; images.sandbox_desktop). A sandbox keeps it across upgrade_image,
     # snapshots and forks. With from_snapshot_id it must match the
     # snapshot's, or be left unset.
     image: SandboxImage
@@ -3283,6 +3497,12 @@ class SandboxRange(TypedDict, total=False):
     default: int
     max: int
 
+# SandboxGPUDefault is the size a sandbox with GPUs takes when it leaves
+# its vCPUs or memory unset.
+class SandboxGPUDefault(TypedDict, total=False):
+    vcpus: int
+    memory_mib: int
+
 # SandboxLimitsDTO answers GET /sandboxes/limits: the caller's team's plan
 # limits on sandboxes and its use of them, the sizes one sandbox may ask
 # for, and the idle stop's range, in seconds (0 never stops).
@@ -3290,8 +3510,12 @@ class SandboxLimitsDTO(TypedDict, total=False):
     # Limits are the team's plan limits on sandboxes, each of them
     # (unlimited without a row), as GET /entitlements/usage reports them.
     limits: List[ResourceUsage]
+    # VCPUSize's and MemoryMiB's maxes are the plan's largest sandbox's.
     vcpus_per_sandbox: SandboxRange
     memory_mib: SandboxRange
+    # GPUDefault is the size a sandbox with GPUs takes for what it leaves
+    # unset, fitted to the plan's largest sandbox.
+    gpu_default: SandboxGPUDefault
     # DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
     # the largest disk a sandbox may ask for: one above the standard max
     # runs only on the platform's big-disk engines. Unset, none is set up.
@@ -3306,6 +3530,100 @@ class SandboxLimitsDTO(TypedDict, total=False):
     idle_timeout_max: int
     # DiskKeptFor is how long a stopped sandbox's disk is kept, in seconds.
     disk_kept_for: int
+
+# DesktopAction is one action on a sandbox's desktop. Each kind reads its
+# own fields.
+class DesktopAction(TypedDict, total=False):
+    kind: DesktopActionKind
+    # X, Y: where, in screenshot pixels. Required by move and drag;
+    # click, down, up and scroll act where the pointer is when unset.
+    x: Optional[int]
+    y: Optional[int]
+    # ToX, ToY: where a drag ends.
+    to_x: Optional[int]
+    to_y: Optional[int]
+    # Button: left (default), middle or right. click, down, up.
+    button: str
+    # Count: clicks, 1 (default) to 3 (a double or triple click).
+    count: int
+    # Direction: up, down, left or right. scroll.
+    direction: str
+    # Amount: wheel clicks, 1 to 50 (default 3). scroll.
+    amount: int
+    # Text: what type types.
+    text: str
+    # Keys: for key, xdotool key names, combos joined by + and several
+    # separated by spaces ("ctrl+l", "Return", "ctrl+shift+t"); for click
+    # and scroll, modifiers held during it ("shift", "ctrl").
+    keys: str
+    # Repeat: how many times key presses Keys, 1 (default) to 50.
+    repeat: int
+    # HoldMs: key holds Keys down this long, up to 10000 ms, in place of a
+    # press.
+    hold_ms: int
+    # Region: screenshot only this part of the screen, in screenshot
+    # pixels, at up to MaxSide on its long side (a zoom).
+    region: Optional[DesktopRegion]
+    # Screenshot: also return a screenshot taken after the action.
+    screenshot: bool
+    # MaxSide: the long side of the screenshot and of the coordinate space,
+    # in pixels (DesktopDefaultMaxSide when unset; at most the screen's).
+    max_side: int
+
+# DesktopRegion is a rectangle on the screen, in screenshot pixels.
+class DesktopRegion(TypedDict, total=False):
+    x: int
+    y: int
+    w: int
+    h: int
+
+# DesktopSize is a width and height in pixels.
+class DesktopSize(TypedDict, total=False):
+    w: int
+    h: int
+
+# DesktopPoint is a position in screenshot pixels.
+class DesktopPoint(TypedDict, total=False):
+    x: int
+    y: int
+
+# DesktopResult is what a desktop action answers: the facts every action
+# reports, and the screenshot when one was taken.
+class DesktopResult(TypedDict, total=False):
+    # Screen is the real screen's size; Image the coordinate space every
+    # x and y is in (the screen scaled to MaxSide).
+    screen: DesktopSize
+    image: DesktopSize
+    # Cursor is where the pointer is after the action.
+    cursor: DesktopPoint
+    # Started: the desktop was not running and was started for this action.
+    started: bool
+    # Resumed: the sandbox was paused and was resumed for this action.
+    resumed: bool
+    # Screenshot is the screenshot, when the action took one.
+    screenshot: Optional[DesktopScreenshot]
+
+# DesktopScreenshot is a screenshot an action took: a JPEG of W by H
+# pixels, Size bytes.
+class DesktopScreenshot(TypedDict, total=False):
+    w: int
+    h: int
+    size: int
+    content_type: str
+    # Data is the image, base64, in a REST answer.
+    data: str
+
+# DesktopUpload is the input of the run that uploads an action's screenshot
+# (Args DesktopUploadArg): the action's run, whose screenshot the box
+# keeps until then, and the upload URL minted for its size.
+class DesktopUpload(TypedDict, total=False):
+    shot: str
+    url: str
+
+# DesktopTypes is a phantom type for gotypegen dependency tracing: the
+# desktop's request, answer and enum for the SDKs and belt.
+class DesktopTypes(TypedDict, total=False):
+    pass
 
 # SandboxPortRequest opens a sandbox's port on its own HTTPS URL
 # (POST /sandboxes/{id}/ports).
@@ -5665,6 +5983,12 @@ class ApiKeyDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # account, so these are what show who made it.
     created_by: str
     creator: Optional[TeamMemberUserDTO]
+    # PausedAt is when the abuse signals paused the key, absent when it is
+    # not paused. A paused key authenticates nothing until its owner
+    # resumes it (POST /apikeys/{id}/resume) or replaces it.
+    paused_at: Optional[str]
+    # PausedReason is why: the signal, the address and the route.
+    paused_reason: str
 
 # AppDTO is the API response for a full app.
 class AppDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
@@ -5866,6 +6190,9 @@ class EngineDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # CapacityPolicy is what its owner set for its room from the app:
     # sandboxes on or off, over-commit, CPU slots. Nil keeps the defaults.
     capacity_policy: Optional[EngineCapacityPolicy]
+    # Allocation is what the API has given out of the engine and what is
+    # left; only GET /engines/{id} works it out.
+    allocation: Optional[EngineAllocation]
     workers: List[Optional[WorkerDTO]]
 
 # EngineSummary is a lightweight engine response embedded in tasks.
@@ -6838,6 +7165,23 @@ class EgressGrantReason(str, Enum):
     # owner's rules no longer allow it. The next use decides again.
     RULES_CHANGED = "rules_changed"
 
+class AllocationUnit(str, Enum):
+    ALLOCATION_BY_SIZE = "size"
+    ALLOCATION_BY_SLOT = "slot"
+
+class AllocationTakes(str, Enum):
+    ANY = "any"
+    GPU = "gpu"
+    NONE = "none"
+
+class AllocationRefusal(str, Enum):
+    ALLOCATION_REFUSED_OFF = "off"
+    ALLOCATION_REFUSED_NOT_RUNNING = "not_running"
+    ALLOCATION_REFUSED_DISK_LOW = "disk_low"
+    ALLOCATION_REFUSED_NO_ROOM = "no_room"
+    ALLOCATION_REFUSED_NO_SLOT = "no_slot"
+    ALLOCATION_REFUSED_NO_GPU = "no_gpu"
+
 class EngineCapability(str, Enum):
     # EngineCapabilityEgressGateway: the engine runs its sandboxes behind
     # the egress gateway, so it can take bound secrets (the v2 secrets
@@ -6872,7 +7216,9 @@ class EngineCapability(str, Enum):
     # holds no worker, sized by the start, and refuses one it has no room
     # for (SandboxBoxReasonNoRoom). The API then places sandboxes there by
     # size, against the engine's capacity, instead of leasing a worker
-    # (INF-1158).
+    # (INF-1158). Only an engine the API put on sized sandboxes says it
+    # (EngineRegisterResponse.SizedSandboxes), and the API keeps it only of
+    # an engine setting sandboxes.sized_engines names.
     SIZED_SANDBOXES = "sized_sandboxes"
     # EngineCapabilitySizedWorkers: the engine registers no CPU slots
     # (EngineRegisterRequest.SizedWorkers) and makes a CPU app worker when a
@@ -6956,11 +7302,24 @@ class EngineCapability(str, Enum):
     # alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
     # boxes hold no CPU or RAM of its capacity.
     SANDBOX_PAUSE = "sandbox_pause"
+    # EngineCapabilitySandboxDiskPolicy: the engine's boxd takes the
+    # policy its host's disk is given out to boxes by
+    # (WSEventSandboxDiskPolicy), and the engine reports that disk with
+    # the policy in force in its capacity (EngineCapacity.SandboxDisk).
+    # An engine without it is sent none and runs boxd's defaults.
+    SANDBOX_DISK_POLICY = "sandbox_disk_policy"
     # EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
     # box track its dirty pages when the resume asks
     # (WsSandboxPausePayload.TrackDirty), and its next pause then writes
     # only those instead of its whole memory.
     SANDBOX_REPAUSE_DIFF = "sandbox_repause_diff"
+    # EngineCapabilitySandboxPrewarm: the engine's boxd keeps templates,
+    # snapshots of a box of an image and size booted, prewarmed and frozen
+    # before it was any sandbox's, and starts a box from one in place of
+    # a boot when the start says it may (WsSandboxStartPayload.Prewarm).
+    # The engine builds a template the first time one is asked for and
+    # boots that box; Firecracker only.
+    SANDBOX_PREWARM = "sandbox_prewarm"
     # EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
     # through to a box (sandbox_start's gpu), from the ones it reports in
     # EngineCapacity.SandboxGPUs. The API counts which are taken; the
@@ -6969,6 +7328,16 @@ class EngineCapability(str, Enum):
     # GPU sandboxes on (EngineCapacityPolicy.GPUSandboxes), and that takes
     # sandboxes by size (EngineCapabilitySizedSandboxes).
     SANDBOX_GP_US = "sandbox_gpus"
+
+class SandboxDiskKept(str, Enum):
+    EVICT = "evict"
+    HOLD = "hold"
+
+# A SandboxDiskPolicy's bounds and defaults, boxd's own.
+class SandboxDiskLimit(IntEnum):
+    DEFAULT_SANDBOX_DISK_RESERVE_MI_B = 2 << 10
+    MIN_SANDBOX_DISK_RESERVE_MI_B = 1 << 10
+    MAX_SANDBOX_DISK_OVERCOMMIT = 1000
 
 # MaxOvercommit and MaxCPUSlots bound what EngineCapacityPolicy may say.
 class EngineCapacityLimit(IntEnum):
@@ -7032,6 +7401,11 @@ class ErrorCode(str, Enum):
     # the account.
     ACCOUNT_DEACTIVATED = "account_deactivated"
     ACCOUNT_BANNED = "account_banned"
+    # ErrorCodeAPIKeyPaused (403): the API key was paused after a request
+    # with it spent its account's suspicion budget (abuse signals: a decoy
+    # route, mostly). Its owner resumes it, or creates a new key, from the
+    # web app with a step-up.
+    API_KEY_PAUSED = "api_key_paused"
     # ErrorCodeSSORequired (403): the account's organization enforces its
     # SAML single sign-on, so a sign-in by any other method (magic link,
     # OAuth) is refused. Sign in through the organization's SSO.
@@ -7081,7 +7455,7 @@ class ErrorCode(str, Enum):
     # meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
     # them to the login (POST /credentials/{provider}/scopes) mends it.
     MCP_INSUFFICIENT_SCOPE = "mcp_insufficient_scope"
-    # Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
+    # Admin elevation (POST /auth/elevate). AdminSessionRequired (403): a
     # platform admin's credential that carries no admin power reached an
     # admin route; a CLI login gets it by elevating. CLISessionRequired
     # (403): only a CLI login may ask to be elevated. AdminRequired (403):
@@ -7205,6 +7579,28 @@ class ErrorCode(str, Enum):
     REMOTE_TIMEOUT = "remote_timeout"
     HARNESS_NOT_DRIVABLE = "harness_not_drivable"
     HARNESS_TOO_OLD = "harness_too_old"
+
+class ErrorAction(str, Enum):
+    # ErrorActionGrantScope: add RequiredScope to the credential the
+    # request was made with (a CLI login's scope grant, POST
+    # /device/auth/grant; an API key's holder adds it to the key).
+    GRANT_SCOPE = "grant_scope"
+    # ErrorActionElevateAdmin: a platform admin's CLI login asks for admin
+    # access (POST /auth/elevate) and approves it from their own sign-in.
+    ELEVATE_ADMIN = "elevate_admin"
+    # ErrorActionLogin: sign in again (a new CLI login, or the account
+    # holder's own sign-in). With RequiredScope, approve that scope on it.
+    LOGIN = "login"
+    # ErrorActionUpdateCLI: update the CLI on Remote (its daemon) to
+    # MinVersion or later; with no Remote, the caller's own CLI.
+    UPDATE_CLI = "update_cli"
+    # ErrorActionSetSecret: save the secret Secret, or with Provider a key
+    # for that provider; Workspace saves it for the workspace rather than
+    # the person.
+    SET_SECRET = "set_secret"
+    # ErrorActionConnectMCP: connect the MCP server Server from the
+    # workspace once, so its tools are listed.
+    CONNECT_MCP = "connect_mcp"
 
 class PublishQuarantineReason(str, Enum):
     # PublishQuarantineNewAccount: the account is younger than the
@@ -7343,6 +7739,28 @@ class SandboxFileKind(str, Enum):
     DIR = "dir"
     LINK = "link"
     OTHER = "other"
+
+class DesktopActionKind(str, Enum):
+    # DesktopActionScreenshot takes a screenshot (of Region, when set).
+    DESKTOP_ACTION_SCREENSHOT = "screenshot"
+    # DesktopActionMove moves the pointer to X, Y.
+    DESKTOP_ACTION_MOVE = "move"
+    # DesktopActionClick clicks Button Count times, at X, Y when set.
+    DESKTOP_ACTION_CLICK = "click"
+    # DesktopActionDown presses Button and holds it, at X, Y when set.
+    DESKTOP_ACTION_DOWN = "down"
+    # DesktopActionUp releases Button, at X, Y when set.
+    DESKTOP_ACTION_UP = "up"
+    # DesktopActionDrag presses the left button at X, Y, moves to ToX, ToY and
+    # releases it.
+    DESKTOP_ACTION_DRAG = "drag"
+    # DesktopActionScroll turns the wheel Amount clicks in Direction, at X, Y
+    # when set.
+    DESKTOP_ACTION_SCROLL = "scroll"
+    # DesktopActionType types Text.
+    DESKTOP_ACTION_TYPE = "type"
+    # DesktopActionKey presses Keys, Repeat times or held for HoldMs.
+    DESKTOP_ACTION_KEY = "key"
 
 class SandboxSnapshotStatus(str, Enum):
     # SandboxSnapshotPending: the engine is copying the disk.
@@ -8281,6 +8699,10 @@ class EntitlementResource(str, Enum):
     # ResourceSandboxMaxVCPUs is the largest sandbox a team may make: its
     # vCPUs, and memory up to 2 GiB for each.
     RESOURCE_SANDBOX_MAX_VCP_US = "sandbox_max_vcpus"
+    # ResourceSandboxGPUs is how many GPUs one sandbox may have. No row is
+    # none (LimitClosed): GPU sandboxes are the Enterprise plan's, or a
+    # team's own override.
+    RESOURCE_SANDBOX_GP_US = "sandbox_gpus"
     # ResourceSandboxStartsPerMin is how many sandboxes a team may create
     # or start in a minute.
     RESOURCE_SANDBOX_STARTS_PER_MIN = "sandbox_starts_per_min"
@@ -8418,6 +8840,9 @@ class NotificationType(str, Enum):
     TASK_FAILED = "task_failed"
     # Data export
     DATA_EXPORT = "data_export"
+    # Account deletion: sent once, when the deletion is queued. Not gated by
+    # the person's preferences.
+    ACCOUNT_DELETION = "account_deletion"
     # System notifications
     SYSTEM_ALERT = "system_alert"
     MAINTENANCE = "maintenance"
