@@ -1912,6 +1912,11 @@ type CredentialRequirement struct {
 	Optional     bool     `json:"optional,omitempty" yaml:"optional,omitempty"`
 	Secrets      []string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	Scopes       []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
+	// Resources are provider-defined ids of what the login may reach: for
+	// github-app, repositories as "owner/repo". Empty means everything the
+	// login reaches. A run's token is minted for these alone, and a
+	// provider that cannot mint one refuses the read (never a broader token).
+	Resources []string `json:"resources,omitempty" yaml:"resources,omitempty"`
 	// Provider describes the company the credential belongs to, for a
 	// catalog row that does not exist yet. Its slug defaults to the
 	// credential slug.
@@ -2101,6 +2106,7 @@ type CredentialRequirementWire struct {
 	Optional         bool                  `json:"optional" yaml:"optional"`
 	Secrets          []string              `json:"secrets" yaml:"secrets"`
 	Scopes           []string              `json:"scopes" yaml:"scopes"`
+	Resources        []string              `json:"resources" yaml:"resources"`
 	Provider         any                   `json:"provider" yaml:"provider"`
 	Company          any                   `json:"company" yaml:"company"`
 	Auth             any                   `json:"auth" yaml:"auth"`
@@ -2117,7 +2123,7 @@ type CredentialRequirementWire struct {
 
 // Requirement is the entry the wire form means.
 func (w CredentialRequirementWire) Requirement() (CredentialRequirement, error) {
-	r := CredentialRequirement{Slug: w.Slug, Capabilities: w.Capabilities, Description: w.Description, Optional: w.Optional, Secrets: w.Secrets, Scopes: w.Scopes, Mode: w.Mode, DisplayName: w.DisplayName, ConnectionScope: w.ConnectionScope, Instructions: w.Instructions, DocsURL: w.DocsURL, ExpiresAfterDays: w.ExpiresAfterDays}
+	r := CredentialRequirement{Slug: w.Slug, Capabilities: w.Capabilities, Description: w.Description, Optional: w.Optional, Secrets: w.Secrets, Scopes: w.Scopes, Resources: w.Resources, Mode: w.Mode, DisplayName: w.DisplayName, ConnectionScope: w.ConnectionScope, Instructions: w.Instructions, DocsURL: w.DocsURL, ExpiresAfterDays: w.ExpiresAfterDays}
 	switch p := w.Provider.(type) {
 	case nil:
 	case string:
