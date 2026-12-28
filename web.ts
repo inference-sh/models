@@ -2,6 +2,10 @@
 
 //////////
 // source: helpers.go
+/*
+Built only with the generated types.go beside it (scripts/gen-types.sh
+sets the tag), so the module builds before anything is generated.
+*/
 
 /**
  * Type aliases that gotypegen trace mode cannot follow.
@@ -117,9 +121,11 @@ export interface InternalToolsConfig {
    */
   jobs?: boolean;
   /**
-   * Credentials offers credentials_search and credentials_ask: the agent
-   * reads which logins the person running it has, finds a provider, and
-   * asks them to connect one in the chat. Opt-in.
+   * Credentials offers credentials_search, credentials_ask and
+   * credentials_save: the agent reads which logins the person running it
+   * has, finds a provider, asks them to connect one in the chat, and saves
+   * a key it obtained in its sandbox as a new login (the person approves
+   * each save; the sandbox sends the key). Opt-in.
    */
   credentials?: boolean;
   /**
@@ -2084,6 +2090,13 @@ export interface EngineIdentityMigrateRequest {
 export interface EngineRegisterResponse {
   engine_id: string;
   workers: AllocatedWorker[];
+  /**
+   * SizedSandboxes: the API put this engine on sized sandboxes (setting
+   * sandboxes.sized_engines, INF-1158). Only then does the engine say
+   * EngineCapabilitySizedSandboxes and take a sandbox_start with no
+   * worker; an engine that does not know the field stays on slots.
+   */
+  sized_sandboxes?: boolean;
 }
 /**
  * AllocatedWorker is the minimal info engine needs from a register response.
@@ -3041,6 +3054,16 @@ export interface ApiKeyDTO extends BaseModelDTO, PermissionModelDTO {
    */
   created_by: string;
   creator?: TeamMemberUserDTO;
+  /**
+   * PausedAt is when the abuse signals paused the key, absent when it is
+   * not paused. A paused key authenticates nothing until its owner
+   * resumes it (POST /apikeys/{id}/resume) or replaces it.
+   */
+  paused_at?: string /* RFC3339 */;
+  /**
+   * PausedReason is why: the signal, the address and the route.
+   */
+  paused_reason?: string;
 }
 /**
  * AppPricing configures all pricing using CEL expressions.
@@ -3405,6 +3428,12 @@ export interface DeployWarning {
    */
   function?: string;
   message: string;
+  /**
+   * Action is what clears the warning, when one action does (saving a
+   * provider's key for the workspace: set_secret with Provider and
+   * Workspace).
+   */
+  action?: ErrorActionMeta;
 }
 /**
  * LicenseRecordDTO is the API response for a license record.
@@ -6193,6 +6222,11 @@ export interface EngineDTO extends BaseModelDTO, PermissionModelDTO {
    * sandboxes on or off, over-commit, CPU slots. Nil keeps the defaults.
    */
   capacity_policy?: EngineCapacityPolicy;
+  /**
+   * Allocation is what the API has given out of the engine and what is
+   * left; only GET /engines/{id} works it out.
+   */
+  allocation?: EngineAllocation;
   workers: (WorkerDTO | undefined)[];
 }
 /**
@@ -6321,6 +6355,154 @@ export interface WorkerRAM {
   total: number /* uint64 */;
 }
 /**
+ * EngineAllocation is what the API has given out of an engine, to apps and
+ * to sandboxes, and what is left. A part that limits nothing on the engine
+ * is absent.
+ */
+export interface EngineAllocation {
+  /**
+   * AppsBy and SandboxesBy are what a new app worker, or a new sandbox,
+   * takes: CPU and memory by its size, or one CPU slot. SandboxesBy is
+   * absent on an engine that cannot host sandboxes.
+   */
+  apps_by: AllocationUnit;
+  sandboxes_by?: AllocationUnit;
+  /**
+   * Room is the CPU and memory both kinds share; absent when neither is
+   * checked against it.
+   */
+  room?: AllocationRoom;
+  /**
+   * Slots are the CPU slots; absent on an engine without any.
+   */
+  slots?: AllocationSlots;
+  /**
+   * GPUs are the GPUs of the app workers.
+   */
+  gpus?: AllocationGPUs;
+  /**
+   * SandboxGPUs are the GPUs passed through to sandboxes, by model.
+   */
+  sandbox_gpus?: AllocationSandboxGPUs[];
+  /**
+   * NewSandboxes is absent on an engine that cannot host sandboxes.
+   */
+  new_sandboxes?: AllocationNewSandboxes;
+  /**
+   * OtherSandboxes are the sandboxes here that the viewer's own list
+   * leaves out, as a count and a size only; absent when there are none.
+   */
+  other_sandboxes?: AllocationOthers;
+}
+/**
+ * AllocationUnit is what a new app worker or sandbox takes of an engine.
+ */
+export type AllocationUnit = "size" | "slot";
+export const AllocationBySize: AllocationUnit = "size";
+export const AllocationBySlot: AllocationUnit = "slot";
+/**
+ * AllocationAmount is an amount of CPU and memory.
+ */
+export interface AllocationAmount {
+  vcpus: number /* float64 */;
+  memory_mib: number /* int64 */;
+}
+/**
+ * AllocationRoom is the CPU and memory apps and sandboxes share: Total is
+ * what may be given out, over-commit included, and Free what is left of
+ * it, never below 0.
+ */
+export interface AllocationRoom {
+  total: AllocationAmount;
+  apps: AllocationAmount;
+  sandboxes: AllocationAmount;
+  free: AllocationAmount;
+  /**
+   * CPUOvercommit and MemoryOvercommit are the ratios in force: the
+   * owner's, else the platform's.
+   */
+  cpu_overcommit: number /* float64 */;
+  memory_overcommit: number /* float64 */;
+  /**
+   * KeptForSystem and KeptForGPUs are kept back for the machine itself
+   * and for GPU work: real CPUs and memory, not part of Total.
+   */
+  kept_for_system?: AllocationAmount;
+  kept_for_gpus?: AllocationAmount;
+}
+/**
+ * AllocationSlots are an engine's CPU slots. A paused sandbox still holds
+ * its slot.
+ */
+export interface AllocationSlots {
+  total: number /* int */;
+  apps: number /* int */;
+  sandboxes: number /* int */;
+  free: number /* int */;
+}
+/**
+ * AllocationGPUs are the GPUs of an engine's app workers.
+ */
+export interface AllocationGPUs {
+  total: number /* int */;
+  apps: number /* int */;
+  free: number /* int */;
+}
+/**
+ * AllocationSandboxGPUs are the GPUs of one model an engine passes through
+ * to sandboxes.
+ */
+export interface AllocationSandboxGPUs {
+  model: string;
+  total: number /* int */;
+  sandboxes: number /* int */;
+  free: number /* int */;
+}
+/**
+ * AllocationTakes is which new sandboxes an engine's options let in.
+ */
+export type AllocationTakes = "any" | "gpu" | "none";
+export const AllocationTakesAny: AllocationTakes = "any";
+export const AllocationTakesGPU: AllocationTakes = "gpu";
+export const AllocationTakesNone: AllocationTakes = "none";
+/**
+ * AllocationRefusal is why an engine takes no new sandbox now.
+ */
+export type AllocationRefusal =
+  | "off"
+  | "not_running"
+  | "disk_low"
+  | "no_room"
+  | "no_slot"
+  | "no_gpu";
+export const AllocationRefusedOff: AllocationRefusal = "off";
+export const AllocationRefusedNotRunning: AllocationRefusal = "not_running";
+export const AllocationRefusedDiskLow: AllocationRefusal = "disk_low";
+export const AllocationRefusedNoRoom: AllocationRefusal = "no_room";
+export const AllocationRefusedNoSlot: AllocationRefusal = "no_slot";
+export const AllocationRefusedNoGPU: AllocationRefusal = "no_gpu";
+/**
+ * AllocationNewSandboxes is what becomes of a new sandbox: whether the
+ * options let it in, and how many more of Size, the default one, fit now.
+ * Fits is 0 when Refused is set. The pool's quota and the team's limits,
+ * which are no engine's, are not counted.
+ */
+export interface AllocationNewSandboxes {
+  takes: AllocationTakes;
+  fits: number /* int */;
+  size: AllocationAmount;
+  refused?: AllocationRefusal;
+}
+/**
+ * AllocationOthers are sandboxes the viewer may not see: how many, and what
+ * they hold together (a paused one is counted and holds nothing).
+ */
+export interface AllocationOthers {
+  count: number /* int */;
+  vcpus: number /* float64 */;
+  memory_mib: number /* int64 */;
+}
+/**
  * EngineCapability is something an engine can do beyond the base contract
  * every engine meets. An engine reports the ones it has (EngineTelemetry);
  * a task lists the ones it needs (Task.Requires); the scheduler only sends
@@ -6346,7 +6528,9 @@ export type EngineCapability =
   | "egress_placeholders"
   | "isolation_key"
   | "sandbox_pause"
+  | "sandbox_disk_policy"
   | "sandbox_repause_diff"
+  | "sandbox_prewarm"
   | "sandbox_gpus";
 /**
  * EngineCapabilityEgressGateway: the engine runs its sandboxes behind
@@ -6394,7 +6578,9 @@ export const EngineCapabilityEgressDecide: EngineCapability = "egress_decide";
  * holds no worker, sized by the start, and refuses one it has no room
  * for (SandboxBoxReasonNoRoom). The API then places sandboxes there by
  * size, against the engine's capacity, instead of leasing a worker
- * (INF-1158).
+ * (INF-1158). Only an engine the API put on sized sandboxes says it
+ * (EngineRegisterResponse.SizedSandboxes), and the API keeps it only of
+ * an engine setting sandboxes.sized_engines names.
  */
 export const EngineCapabilitySizedSandboxes: EngineCapability = "sized_sandboxes";
 /**
@@ -6504,12 +6690,29 @@ export const EngineCapabilityIsolationKey: EngineCapability = "isolation_key";
  */
 export const EngineCapabilitySandboxPause: EngineCapability = "sandbox_pause";
 /**
+ * EngineCapabilitySandboxDiskPolicy: the engine's boxd takes the
+ * policy its host's disk is given out to boxes by
+ * (WSEventSandboxDiskPolicy), and the engine reports that disk with
+ * the policy in force in its capacity (EngineCapacity.SandboxDisk).
+ * An engine without it is sent none and runs boxd's defaults.
+ */
+export const EngineCapabilitySandboxDiskPolicy: EngineCapability = "sandbox_disk_policy";
+/**
  * EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
  * box track its dirty pages when the resume asks
  * (WsSandboxPausePayload.TrackDirty), and its next pause then writes
  * only those instead of its whole memory.
  */
 export const EngineCapabilitySandboxRepauseDiff: EngineCapability = "sandbox_repause_diff";
+/**
+ * EngineCapabilitySandboxPrewarm: the engine's boxd keeps templates,
+ * snapshots of a box of an image and size booted, prewarmed and frozen
+ * before it was any sandbox's, and starts a box from one in place of
+ * a boot when the start says it may (WsSandboxStartPayload.Prewarm).
+ * The engine builds a template the first time one is asked for and
+ * boots that box; Firecracker only.
+ */
+export const EngineCapabilitySandboxPrewarm: EngineCapability = "sandbox_prewarm";
 /**
  * EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
  * through to a box (sandbox_start's gpu), from the ones it reports in
@@ -6553,6 +6756,12 @@ export interface EngineCapacity {
    * use: a GPU is one or the other.
    */
   sandbox_gpus?: CapacitySandboxGPU[];
+  /**
+   * SandboxDisk is the filesystem the engine's boxes have their disks
+   * on, from its boxd; nil from an engine without
+   * EngineCapabilitySandboxDiskPolicy, and when its boxd did not answer.
+   */
+  sandbox_disk?: SandboxDisk;
   reserve: CapacityAmount;
   allocatable: CapacityAmount;
   committed: CapacityAmount;
@@ -6594,6 +6803,135 @@ export interface CapacitySandboxGPU {
   count: number /* int */;
   vram?: number /* int64 */;
   type?: GPUType;
+}
+/**
+ * SandboxDiskPolicy is how an engine's boxd gives out its host's disk to
+ * boxes: the engine's boxd.DiskPolicy, field for field. The API decides it
+ * per engine (setting sandboxes.disk_policy) and sends it
+ * (WSEventSandboxDiskPolicy); boxd enforces it and keeps the last one
+ * across its restarts. The zero value is the rule from before there was a
+ * policy: every box promised all its disk may still take, 2 GiB kept
+ * free, no box frozen, kept disks dropped for a start that needs the room.
+ * A box's disk and scratch drive are sparse files that take the host's
+ * disk as the guest writes. A start, or a resume, fits when
+ * 	(what it may still take + what every running box may still take)
+ * 	    * 100 / OvercommitPercent
+ * 	  + a console per box + ReserveMiB  <=  free
+ */
+export interface SandboxDiskPolicy {
+  /**
+   * OvercommitPercent divides what the boxes may still take: 100
+   * promises all of it, 200 half. 0 is 100.
+   */
+  overcommit_percent?: number /* int */;
+  /**
+   * ReserveMiB is kept free: under it nothing starts, resumes or pauses,
+   * unused base images go and paused boxes give their memory up, the
+   * longest paused first. 0 is DefaultSandboxDiskReserveMiB.
+   */
+  reserve_mib?: number /* int64 */;
+  /**
+   * CriticalMiB, under ReserveMiB: with less free, every running box
+   * whose disk grew since boxd's last look is frozen until ReserveMiB
+   * is free again. 0 freezes none.
+   */
+  critical_mib?: number /* int64 */;
+  /**
+   * Kept is whether boxd drops kept disks on its own when room is
+   * short: SandboxDiskKeptEvict (the longest stopped first) or
+   * SandboxDiskKeptHold (never: they go when the API has them dropped).
+   * "" is SandboxDiskKeptEvict.
+   */
+  kept?: SandboxDiskKept;
+}
+/**
+ * SandboxDiskKept is SandboxDiskPolicy.Kept.
+ */
+export type SandboxDiskKept = "evict" | "hold";
+export const SandboxDiskKeptEvict: SandboxDiskKept = "evict";
+export const SandboxDiskKeptHold: SandboxDiskKept = "hold";
+/**
+ * SandboxDiskLimit bounds a field of SandboxDiskPolicy.
+ */
+export type SandboxDiskLimit = number /* int64 */;
+/**
+ * A SandboxDiskPolicy's bounds and defaults, boxd's own.
+ */
+export const DefaultSandboxDiskReserveMiB: SandboxDiskLimit = 2 << 10;
+/**
+ * A SandboxDiskPolicy's bounds and defaults, boxd's own.
+ */
+export const MinSandboxDiskReserveMiB: SandboxDiskLimit = 1 << 10;
+/**
+ * A SandboxDiskPolicy's bounds and defaults, boxd's own.
+ */
+export const MaxSandboxDiskOvercommit: SandboxDiskLimit = 1000;
+/**
+ * SandboxDisk is the filesystem an engine's boxes have their disks on, as
+ * its boxd reports it (EngineCapacity.SandboxDisk): what is free, the
+ * policy in force, and what the boxes hold and are promised. boxd is the
+ * host's: the numbers are of every engine's boxes on it. Bytes held are
+ * blocks on the filesystem, sizes are the files' lengths. The counters
+ * are since that boxd started.
+ */
+export interface SandboxDisk {
+  size_bytes: number /* int64 */;
+  free_bytes: number /* int64 */;
+  /**
+   * Policy is the one in force, defaults filled in.
+   */
+  policy: SandboxDiskPolicy;
+  /**
+   * State is "ok", "low" (less than the policy's reserve is free) or
+   * "critical" (less than its critical level).
+   */
+  state: string;
+  /**
+   * Boxes run (or start, or resume); LogicalBytes are their disks' and
+   * scratch drives' sizes, HeldBytes what those hold. PromisedBytes is
+   * what a start counts for them under the policy, PromisedFullBytes
+   * what it would at 100 percent.
+   */
+  boxes: number /* int */;
+  logical_bytes: number /* int64 */;
+  held_bytes: number /* int64 */;
+  promised_bytes: number /* int64 */;
+  promised_full_bytes: number /* int64 */;
+  /**
+   * Paused boxes are promised nothing; PausedBytes is what their disks,
+   * scratch drives and memory hold. SnapshotBytes is what the memory
+   * files of the boxes that run hold.
+   */
+  paused: number /* int */;
+  paused_bytes: number /* int64 */;
+  snapshot_bytes: number /* int64 */;
+  /**
+   * KeptDisks are every engine's on the host, snapshots among them.
+   */
+  kept_disks: number /* int */;
+  kept_bytes: number /* int64 */;
+  image_bytes: number /* int64 */;
+  /**
+   * Frozen are the boxes boxd holds frozen now, by box id;
+   * FrozenSandboxes the reporting engine's sandboxes among them.
+   */
+  frozen?: string[];
+  frozen_sandboxes?: string[];
+  /**
+   * Refused: starts, resumes and pauses refused for room. RefusedFull:
+   * those that did not fit at 100 percent, refused or not, so the
+   * difference is what the overcommit let in.
+   */
+  refused: number /* int64 */;
+  refused_full: number /* int64 */;
+  /**
+   * What gave way for room: paused boxes ended, kept disks dropped,
+   * base images removed; and Froze, the times a box was frozen.
+   */
+  evicted_paused: number /* int64 */;
+  evicted_kept: number /* int64 */;
+  removed_images: number /* int64 */;
+  froze: number /* int64 */;
 }
 /**
  * EngineCapacityPolicy is what the engine's owner set for its room from the
@@ -6785,6 +7123,7 @@ export type ErrorCode =
   | "last_owner"
   | "account_deactivated"
   | "account_banned"
+  | "api_key_paused"
   | "sso_required"
   | "publish_quarantined"
   | "file_in_use"
@@ -6920,6 +7259,13 @@ export const ErrorCodeLastOwner: ErrorCode = "last_owner";
 export const ErrorCodeAccountDeactivated: ErrorCode = "account_deactivated";
 export const ErrorCodeAccountBanned: ErrorCode = "account_banned";
 /**
+ * ErrorCodeAPIKeyPaused (403): the API key was paused after a request
+ * with it spent its account's suspicion budget (abuse signals: a decoy
+ * route, mostly). Its owner resumes it, or creates a new key, from the
+ * web app with a step-up.
+ */
+export const ErrorCodeAPIKeyPaused: ErrorCode = "api_key_paused";
+/**
  * ErrorCodeSSORequired (403): the account's organization enforces its
  * SAML single sign-on, so a sign-in by any other method (magic link,
  * OAuth) is refused. Sign in through the organization's SSO.
@@ -6989,7 +7335,7 @@ export const ErrorCodeMCPAuthExpired: ErrorCode = "mcp_auth_expired";
  */
 export const ErrorCodeMCPInsufficientScope: ErrorCode = "mcp_insufficient_scope";
 /**
- * Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
+ * Admin elevation (POST /auth/elevate). AdminSessionRequired (403): a
  * platform admin's credential that carries no admin power reached an
  * admin route; a CLI login gets it by elevating. CLISessionRequired
  * (403): only a CLI login may ask to be elevated. AdminRequired (403):
@@ -7199,12 +7545,103 @@ export interface VisibilityNotAllowedMeta {
 export interface ScopeRefusedMeta {
   required_scope: Scope;
   /**
+   * Action is what clears the refusal, when the caller can act on it:
+   * grant_scope (add RequiredScope to this credential: a CLI login's
+   * scope grant, an API key's holder at /settings/keys/<id>) or login
+   * (sign in as the account holder, or approve the login again with
+   * RequiredScope). Empty when nothing the caller does would help.
+   */
+  action?: ErrorAction;
+  /**
    * APIKeyID is the id of the API key the request was made with, when it
    * was one and the scope is one a key may hold (insufficient_scope): its
    * holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
    * for another credential.
    */
   api_key_id?: string;
+}
+/**
+ * ErrorAction is the one thing a caller can do to clear an error
+ * (ErrorActionMeta.Action, ScopeRefusedMeta.Action). The detail says it in
+ * plain words; a client renders the action its own way (a button, a
+ * command it prints). The set is closed: a client that does not know a
+ * value shows the detail.
+ */
+export type ErrorAction =
+  | "grant_scope"
+  | "elevate_admin"
+  | "login"
+  | "update_cli"
+  | "set_secret"
+  | "connect_mcp";
+/**
+ * ErrorActionGrantScope: add RequiredScope to the credential the
+ * request was made with (a CLI login's scope grant, POST
+ * /device/auth/grant; an API key's holder adds it to the key).
+ */
+export const ErrorActionGrantScope: ErrorAction = "grant_scope";
+/**
+ * ErrorActionElevateAdmin: a platform admin's CLI login asks for admin
+ * access (POST /auth/elevate) and approves it from their own sign-in.
+ */
+export const ErrorActionElevateAdmin: ErrorAction = "elevate_admin";
+/**
+ * ErrorActionLogin: sign in again (a new CLI login, or the account
+ * holder's own sign-in). With RequiredScope, approve that scope on it.
+ */
+export const ErrorActionLogin: ErrorAction = "login";
+/**
+ * ErrorActionUpdateCLI: update the CLI on Remote (its daemon) to
+ * MinVersion or later; with no Remote, the caller's own CLI.
+ */
+export const ErrorActionUpdateCLI: ErrorAction = "update_cli";
+/**
+ * ErrorActionSetSecret: save the secret Secret, or with Provider a key
+ * for that provider; Workspace saves it for the workspace rather than
+ * the person.
+ */
+export const ErrorActionSetSecret: ErrorAction = "set_secret";
+/**
+ * ErrorActionConnectMCP: connect the MCP server Server from the
+ * workspace once, so its tools are listed.
+ */
+export const ErrorActionConnectMCP: ErrorAction = "connect_mcp";
+/**
+ * ErrorActionMeta is the meta of an error, or the action of a warning or
+ * finding, that one action clears: the action and what it takes. Only the
+ * fields the action names are set.
+ */
+export interface ErrorActionMeta {
+  action: ErrorAction;
+  /**
+   * RequiredScope: grant_scope, login.
+   */
+  required_scope?: Scope;
+  /**
+   * Secret: set_secret, the secret's name (OPENAI_API_KEY).
+   */
+  secret?: string;
+  /**
+   * Provider: set_secret, the provider whose key to save.
+   */
+  provider?: string;
+  /**
+   * Workspace: set_secret, save it as the workspace's, not the person's.
+   */
+  workspace?: boolean;
+  /**
+   * Server: connect_mcp, the server's slug.
+   */
+  server?: string;
+  /**
+   * Remote: update_cli, the remote whose CLI is too old (its id), empty
+   * for the caller's own CLI.
+   */
+  remote?: string;
+  /**
+   * MinVersion: update_cli, the first version that does it.
+   */
+  min_version?: string;
 }
 /**
  * MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
@@ -7321,7 +7758,7 @@ export interface ExecRunCreateRequest {
 /**
  * ExecCommand names a command an exec run gives the daemon.
  */
-export type ExecCommand = "belt:fs";
+export type ExecCommand = "belt:fs" | "belt:desktop";
 /**
  * ExecFSCommand is the command belt's daemon answers itself, with no
  * process and no shell: a file operation for the agent file tools. The
@@ -9856,7 +10293,8 @@ export interface RemoteRegisterRequest {
    * Harnesses are the agent CLIs the daemon discovered on the machine. The
    * api reconciles them into Profiles — one row per harness the remote can
    * serve. It never carries a credential: LoggedIn is only a hint the daemon
-   * derived from whether a vendor auth file exists.
+   * derived from whether a vendor auth file exists. Left out, the profiles
+   * stay as they are (ReconcileProfiles).
    */
   harnesses?: HarnessInfo[];
 }
@@ -10416,7 +10854,7 @@ export const SandboxBoxResuming: SandboxBoxState = "resuming";
  * SandboxBoxReason is why a box failed, where the engine knows it as one
  * the API acts on.
  */
-export type SandboxBoxReason = "no_room" | "pause_failed" | "resume_failed";
+export type SandboxBoxReason = "no_room" | "pause_failed" | "resume_failed" | "evicted";
 /**
  * SandboxBoxReasonNoRoom: the engine has no room for the box's size (a
  * sized start, EngineCapabilitySizedSandboxes). The API places it
@@ -10434,6 +10872,12 @@ export const SandboxBoxReasonPauseFailed: SandboxBoxReason = "pause_failed";
  * The API starts the sandbox cold (a new generation).
  */
 export const SandboxBoxReasonResumeFailed: SandboxBoxReason = "resume_failed";
+/**
+ * SandboxBoxReasonEvicted, on stopped: the engine's host ended the
+ * paused box to make room for a box that starts or resumes there. Its
+ * memory is gone; its disk is kept as a stop keeps it.
+ */
+export const SandboxBoxReasonEvicted: SandboxBoxReason = "evicted";
 /**
  * WsSandboxStartPayload is sandbox_start, API to engine: boot one box on a
  * worker the API has leased for it, or, with no worker (an engine with
@@ -10478,6 +10922,21 @@ export interface WsSandboxStartPayload {
    * free.
    */
   gpu?: CapacitySandboxGPU;
+  /**
+   * Prewarm: the box may start from the engine's template of its image
+   * and size in place of a boot (sandbox.startKind decides: a start on
+   * a new disk, of a size SettingsKeySandboxPrewarm names). Only sent
+   * to an engine with EngineCapabilitySandboxPrewarm, which boots the
+   * box all the same when it has no template for it and says which it
+   * did (WsSandboxStatusPayload.Start).
+   */
+  prewarm?: boolean;
+  /**
+   * PrewarmMaxAgeSeconds, with Prewarm: the engine builds a template
+   * older than this anew once the box has started from it
+   * (SettingsKeySandboxPrewarmMaxAge). 0 keeps one of any age.
+   */
+  prewarm_max_age_seconds?: number /* int64 */;
 }
 /**
  * WsSandboxStopPayload is sandbox_stop, API to engine.
@@ -10569,6 +11028,14 @@ export interface WsSandboxStatusPayload {
    * Pause is what the pause took, with paused.
    */
   pause?: SandboxPauseInfo;
+  /**
+   * Start, with running, is how the box was started: "template" (from
+   * the engine's template) or "cold" (booted), and
+   * StartMillis how long the engine's box start took. Absent from an
+   * engine that predates them, and for a box that resumed.
+   */
+  start?: string;
+  start_millis?: number /* int64 */;
 }
 /**
  * SandboxReport is one box in EngineTelemetry.Sandboxes: the whole set each
@@ -10628,6 +11095,13 @@ export interface StartSandboxRequest {
    * and it starts on a new one.
    */
   upgrade_image?: boolean;
+  /**
+   * WaitForStartSlot: past the plan's sandbox starts a minute
+   * (sandbox_starts_per_min), the start waits instead of being refused.
+   * The sandbox stays pending ("waiting for a start slot") and starts
+   * when the next minute's slot frees. Agents' sandbox_start sets it.
+   */
+  wait_for_start_slot?: boolean;
 }
 /**
  * StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
@@ -10654,7 +11128,7 @@ export interface StopSandboxRequest {
 export interface CreateSandboxRequest {
   name: string;
   vcpus?: number /* int */; // default 2; at most the plan's largest sandbox (sandbox_max_vcpus)
-  memory_mib?: number /* int64 */; // default 4096; at most the plan's largest sandbox (sandbox_max_vcpus)
+  memory_mib?: number /* int64 */; // default 4096; at most 2 GiB per vCPU of the plan's largest sandbox (sandbox_max_vcpus)
   disk_mib?: number /* int64 */; // default 10240, max 51200 (or big_disk_max_mib, GET /sandboxes/limits)
   /**
    * Infra is whose engines the sandbox runs on: cloud (the default),
@@ -10696,6 +11170,14 @@ export interface CreateSandboxRequest {
    */
   keep_disk?: boolean;
   /**
+   * WaitForStartSlot: past the plan's sandbox starts a minute
+   * (sandbox_starts_per_min), the sandbox is made anyway and waits,
+   * pending ("waiting for a start slot"), until the next minute's slot
+   * frees, instead of the create being refused (429). The plan's other
+   * limits still refuse. Agents' sandbox_create sets it.
+   */
+  wait_for_start_slot?: boolean;
+  /**
    * APIScopes is the inference.sh access the box gets beyond running
    * its remote: reads, apps:execute, files:write and apps:write, cut to
    * what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -10706,8 +11188,8 @@ export interface CreateSandboxRequest {
   /**
    * Image is which of the platform's sandbox images the box boots: unset
    * (the sandbox image, images.sandbox) or "desktop" (the sandbox image
-   * with a desktop: Xfce, Chromium, noVNC on port 6080;
-   * images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+   * with a desktop: Xfce, Chromium, and noVNC on port 6080 once
+   * `belt desktop start` runs in the box; images.sandbox_desktop). A sandbox keeps it across upgrade_image,
    * snapshots and forks. With from_snapshot_id it must match the
    * snapshot's, or be left unset.
    */
@@ -10962,6 +11444,14 @@ export interface SandboxRange {
   max: number /* int64 */;
 }
 /**
+ * SandboxGPUDefault is the size a sandbox with GPUs takes when it leaves
+ * its vCPUs or memory unset.
+ */
+export interface SandboxGPUDefault {
+  vcpus: number /* int64 */;
+  memory_mib: number /* int64 */;
+}
+/**
  * SandboxLimitsDTO answers GET /sandboxes/limits: the caller's team's plan
  * limits on sandboxes and its use of them, the sizes one sandbox may ask
  * for, and the idle stop's range, in seconds (0 never stops).
@@ -10972,8 +11462,16 @@ export interface SandboxLimitsDTO {
    * (unlimited without a row), as GET /entitlements/usage reports them.
    */
   limits: ResourceUsage[];
+  /**
+   * VCPUSize's and MemoryMiB's maxes are the plan's largest sandbox's.
+   */
   vcpus_per_sandbox: SandboxRange;
   memory_mib: SandboxRange;
+  /**
+   * GPUDefault is the size a sandbox with GPUs takes for what it leaves
+   * unset, fitted to the plan's largest sandbox.
+   */
+  gpu_default: SandboxGPUDefault;
   /**
    * DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
    * the largest disk a sandbox may ask for: one above the standard max
@@ -10996,6 +11494,211 @@ export interface SandboxLimitsDTO {
    * DiskKeptFor is how long a stopped sandbox's disk is kept, in seconds.
    */
   disk_kept_for: number /* int64 */;
+}
+/**
+ * ExecDesktopCommand is the command belt's daemon answers itself, with no
+ * process and no shell, for a sandbox's desktop: the run's Args are the
+ * action's kind (or "upload"), its Stdin a DesktopAction (or a
+ * DesktopUpload) as JSON. Only a sandbox's daemon answers it.
+ */
+export const ExecDesktopCommand: ExecCommand = "belt:desktop";
+/**
+ * DesktopActionKind is what a desktop action does.
+ */
+export type DesktopActionKind =
+  | "screenshot"
+  | "move"
+  | "click"
+  | "down"
+  | "up"
+  | "drag"
+  | "scroll"
+  | "type"
+  | "key";
+/**
+ * DesktopActionScreenshot takes a screenshot (of Region, when set).
+ */
+export const DesktopActionScreenshot: DesktopActionKind = "screenshot";
+/**
+ * DesktopActionMove moves the pointer to X, Y.
+ */
+export const DesktopActionMove: DesktopActionKind = "move";
+/**
+ * DesktopActionClick clicks Button Count times, at X, Y when set.
+ */
+export const DesktopActionClick: DesktopActionKind = "click";
+/**
+ * DesktopActionDown presses Button and holds it, at X, Y when set.
+ */
+export const DesktopActionDown: DesktopActionKind = "down";
+/**
+ * DesktopActionUp releases Button, at X, Y when set.
+ */
+export const DesktopActionUp: DesktopActionKind = "up";
+/**
+ * DesktopActionDrag presses the left button at X, Y, moves to ToX, ToY and
+ * releases it.
+ */
+export const DesktopActionDrag: DesktopActionKind = "drag";
+/**
+ * DesktopActionScroll turns the wheel Amount clicks in Direction, at X, Y
+ * when set.
+ */
+export const DesktopActionScroll: DesktopActionKind = "scroll";
+/**
+ * DesktopActionType types Text.
+ */
+export const DesktopActionType: DesktopActionKind = "type";
+/**
+ * DesktopActionKey presses Keys, Repeat times or held for HoldMs.
+ */
+export const DesktopActionKey: DesktopActionKind = "key";
+/**
+ * DesktopAction is one action on a sandbox's desktop. Each kind reads its
+ * own fields.
+ */
+export interface DesktopAction {
+  kind: DesktopActionKind;
+  /**
+   * X, Y: where, in screenshot pixels. Required by move and drag;
+   * click, down, up and scroll act where the pointer is when unset.
+   */
+  x?: number /* int */;
+  y?: number /* int */;
+  /**
+   * ToX, ToY: where a drag ends.
+   */
+  to_x?: number /* int */;
+  to_y?: number /* int */;
+  /**
+   * Button: left (default), middle or right. click, down, up.
+   */
+  button?: string;
+  /**
+   * Count: clicks, 1 (default) to 3 (a double or triple click).
+   */
+  count?: number /* int */;
+  /**
+   * Direction: up, down, left or right. scroll.
+   */
+  direction?: string;
+  /**
+   * Amount: wheel clicks, 1 to 50 (default 3). scroll.
+   */
+  amount?: number /* int */;
+  /**
+   * Text: what type types.
+   */
+  text?: string;
+  /**
+   * Keys: for key, xdotool key names, combos joined by + and several
+   * separated by spaces ("ctrl+l", "Return", "ctrl+shift+t"); for click
+   * and scroll, modifiers held during it ("shift", "ctrl").
+   */
+  keys?: string;
+  /**
+   * Repeat: how many times key presses Keys, 1 (default) to 50.
+   */
+  repeat?: number /* int */;
+  /**
+   * HoldMs: key holds Keys down this long, up to 10000 ms, in place of a
+   * press.
+   */
+  hold_ms?: number /* int */;
+  /**
+   * Region: screenshot only this part of the screen, in screenshot
+   * pixels, at up to MaxSide on its long side (a zoom).
+   */
+  region?: DesktopRegion;
+  /**
+   * Screenshot: also return a screenshot taken after the action.
+   */
+  screenshot?: boolean;
+  /**
+   * MaxSide: the long side of the screenshot and of the coordinate space,
+   * in pixels (DesktopDefaultMaxSide when unset; at most the screen's).
+   */
+  max_side?: number /* int */;
+}
+/**
+ * DesktopRegion is a rectangle on the screen, in screenshot pixels.
+ */
+export interface DesktopRegion {
+  x: number /* int */;
+  y: number /* int */;
+  w: number /* int */;
+  h: number /* int */;
+}
+/**
+ * DesktopSize is a width and height in pixels.
+ */
+export interface DesktopSize {
+  w: number /* int */;
+  h: number /* int */;
+}
+/**
+ * DesktopPoint is a position in screenshot pixels.
+ */
+export interface DesktopPoint {
+  x: number /* int */;
+  y: number /* int */;
+}
+/**
+ * DesktopResult is what a desktop action answers: the facts every action
+ * reports, and the screenshot when one was taken.
+ */
+export interface DesktopResult {
+  /**
+   * Screen is the real screen's size; Image the coordinate space every
+   * x and y is in (the screen scaled to MaxSide).
+   */
+  screen: DesktopSize;
+  image: DesktopSize;
+  /**
+   * Cursor is where the pointer is after the action.
+   */
+  cursor: DesktopPoint;
+  /**
+   * Started: the desktop was not running and was started for this action.
+   */
+  started?: boolean;
+  /**
+   * Resumed: the sandbox was paused and was resumed for this action.
+   */
+  resumed?: boolean;
+  /**
+   * Screenshot is the screenshot, when the action took one.
+   */
+  screenshot?: DesktopScreenshot;
+}
+/**
+ * DesktopScreenshot is a screenshot an action took: a JPEG of W by H
+ * pixels, Size bytes.
+ */
+export interface DesktopScreenshot {
+  w: number /* int */;
+  h: number /* int */;
+  size: number /* int64 */;
+  content_type: string;
+  /**
+   * Data is the image, base64, in a REST answer.
+   */
+  data?: string;
+}
+/**
+ * DesktopUpload is the input of the run that uploads an action's screenshot
+ * (Args DesktopUploadArg): the action's run, whose screenshot the box
+ * keeps until then, and the upload URL minted for its size.
+ */
+export interface DesktopUpload {
+  shot: string;
+  url: string;
+}
+/**
+ * DesktopTypes is a phantom type for gotypegen dependency tracing: the
+ * desktop's request, answer and enum for the SDKs and belt.
+ */
+export interface DesktopTypes {
 }
 /**
  * SandboxPortRequest opens a sandbox's port on its own HTTPS URL
@@ -11653,6 +12356,13 @@ export interface BoundSecret {
    */
   resend?: boolean;
   /**
+   * TokenVersion is which of its login's tokens Value is
+   * (Credential.TokenVersion); 0 for a value no login's token versions.
+   * The gateway names it back when a host refuses a request carrying
+   * Value (EgressResolveRequest.TokenVersion).
+   */
+  token_version?: number /* int64 */;
+  /**
    * H2: the value's provider is used over HTTP/2 (gRPC; the recipe's
    * AuthMethod.Transport, BoundKey.H2). The gateway offers a sandbox h2
    * only at the hosts of such a binding, and HTTP/1.1 alone at every
@@ -12023,6 +12733,16 @@ export interface EgressResolveRequest {
    * reason).
    */
   not_swapped?: EgressNotSwappedReason;
+  /**
+   * TokenVersion is, for a host_rejected fetch, the TokenVersion of the
+   * value the refused request carried; 0 when the gateway did not say.
+   */
+  token_version?: number /* int64 */;
+  /**
+   * Status is, for a host_rejected fetch, the host's answer (401, 403);
+   * 0 when the gateway did not say.
+   */
+  status?: number /* int */;
 }
 /**
  * EgressResolveResponse is the values asked for as dispatch sends
@@ -12228,6 +12948,7 @@ export interface StoreListingDTO {
   rank: number /* int */;
   community: boolean;
   page_id?: string; // the listing's own page
+  skill_id?: string; // the skill that documents the listing
   stats: StoreListingStats;
   use_cases: StoreUseCaseDTO[];
   /**
@@ -12245,7 +12966,7 @@ export interface StoreListingDTO {
  */
 export interface StoreDataHandling {
   personal_data: string; // none|reads|reads_and_stores
-  retention: string; // not_retained|under_30_days|longer
+  retention: string; // not_retained|under_30_days|longer; not_applicable for skills and knowledge (listing and buyer views show "")
   writes: string; // read_only|writes
   external_hosts: string[];
   upstream: string[];
@@ -12340,11 +13061,21 @@ export interface StoreSubmitRequest {
 /**
  * StoreCheckRequest runs the synchronous checks (validation, scan, policy)
  * on a resource version without submitting it: the wizard's Source step.
+ * It also judges a store document, every part optional: Listing is the
+ * PATCH /store/listings/{id} body the client would send, Attestation the
+ * one it would submit with, Changelog and License what it would submit.
+ * What is sent is judged; what is not falls back to what is stored (the
+ * listing, or the draft Submit would make; the caller's last attestation
+ * still on the current terms). The check changes nothing.
  */
 export interface StoreCheckRequest {
   resource_type: StoreResourceType;
   resource_id: string;
   resource_version_id?: string;
+  listing?: StoreListingUpdateRequest;
+  attestation?: StoreAttestationInput;
+  changelog?: string;
+  license?: string;
 }
 /**
  * StoreCheckResultDTO is the outcome of StoreCheckRequest.
@@ -12352,9 +13083,94 @@ export interface StoreCheckRequest {
 export interface StoreCheckResultDTO {
   runs: StoreCheckRunDTO[];
   /**
-   * Blocked is true when any finding blocks: the wizard disables Next.
+   * Blocked is true when any finding of Runs blocks: the wizard disables
+   * Next. It reads the resource checks only, not the listing.
    */
   blocked: boolean;
+  /**
+   * Problems are every finding of Runs and everything Submit would refuse
+   * the document for (publisher profile, listing, attestation, changelog),
+   * keyed by the document field.
+   */
+  problems: StoreProblem[];
+  /**
+   * Accepted is true when no problem of stage "submit" blocks: a submit of
+   * the same document (the listing PATCHed first, then submitted by
+   * resource with the attestation, changelog and license) is accepted.
+   */
+  accepted: boolean;
+  /**
+   * Ready is true when no problem blocks at all: the submit is accepted
+   * and no check blocks the version in review.
+   */
+  ready: boolean;
+  /**
+   * ListingID is the resource's listing, "" when it has none yet (Submit
+   * by resource drafts one).
+   */
+  listing_id?: string;
+  /**
+   * Derived are the facts the checks compute about the version, nil when
+   * they could not be computed.
+   */
+  derived?: StoreDerivedDTO;
+  /**
+   * Questions are the data-handling questions worded for the resource
+   * type, each prefilled from Derived.
+   */
+  questions: StoreQuestionDTO[];
+}
+/**
+ * StoreProblem is one thing a check or a submission found. Key names the
+ * document field ("listing.docs_url", "data_handling.writes",
+ * "publisher.contact_email", "attestation.acks", "resource.visibility",
+ * "changelog", "auth"); Code is stable for clients; Severity is a finding
+ * severity (block, hold, warning, info). Stage says when it bites:
+ * "submit", the submission is refused (a block); "review", a check of the
+ * version after it is submitted (a block blocks the version, a hold sends
+ * it to a person).
+ */
+export interface StoreProblem {
+  key: string;
+  code: string;
+  message: string;
+  severity: StoreFindingSeverity;
+  stage: string;
+}
+/**
+ * StoreProblemsMeta is the meta of a refused submit or listing edit: the
+ * same problems the detail joins with "; ".
+ */
+export interface StoreProblemsMeta {
+  problems: StoreProblem[];
+}
+/**
+ * StoreDerivedDTO are the facts the checks read from a resource version:
+ * tools that can change something outside the run, hosts it is configured
+ * to call, required secrets, and what it references ("type:ref[@version]"),
+ * with the agents and apps it runs split out (ref[@version]).
+ */
+export interface StoreDerivedDTO {
+  write_tools: string[];
+  hosts: string[];
+  secrets: string[];
+  deps: string[];
+  sub_agents: string[];
+  app_calls: string[];
+}
+/**
+ * StoreQuestionDTO is one data-handling question. Key is the answer's field
+ * ("data_handling.writes"); Kind is "single" (one of Options) or "list".
+ * Answer (single) or AnswerList (list) is the answer the derived facts
+ * suggest, "" or empty when they say nothing.
+ */
+export interface StoreQuestionDTO {
+  key: string;
+  question: string;
+  kind: string;
+  options?: string[];
+  answer?: string;
+  answer_list?: string[];
 }
 /**
  * StoreVersionDTO is one submitted resource version.
@@ -12606,6 +13422,10 @@ export interface StoreFindingDTO {
   line?: number /* int */;
   excerpt?: string;
   docs_url?: string;
+  /**
+   * Action is what clears the finding, when one action does.
+   */
+  action?: ErrorActionMeta;
 }
 export interface StoreUseCaseResultDTO {
   use_case_id: string;
@@ -12719,7 +13539,7 @@ export interface StoreReviewRequest {
  * fields or state. Reason is required and recorded.
  */
 export interface StoreListingAdminRequest {
-  action: string; // suspend|reinstate|delist|relist|set_level|set_fee|feature|rank|community|page|categories
+  action: string; // suspend|reinstate|delist|relist|set_level|set_fee|feature|rank|community|page|skill|categories
   reason: string;
   rule?: string;
   level?: string;
@@ -12731,6 +13551,11 @@ export interface StoreListingAdminRequest {
    * PageID is the listing's own page (action page); empty clears it.
    */
   page_id?: string;
+  /**
+   * SkillID is the public skill that documents the listing (action skill);
+   * empty clears it.
+   */
+  skill_id?: string;
   /**
    * Categories replace the listing's categories (action categories).
    */
@@ -12977,7 +13802,15 @@ export interface MarketplaceCardDTO {
 export interface MarketplaceDetailDTO {
   card: MarketplaceCardDTO;
   description: string;
+  /**
+   * Readme is the extended description: the body of the listing's linked
+   * skill, frontmatter excluded.
+   */
   readme?: string;
+  /**
+   * Skill is the linked skill's ref (namespace/name), for a link to it.
+   */
+  skill?: string;
   use_cases: MarketplaceUseCaseDTO[];
   data_handling: StoreDataHandling;
   secrets?: string[];
@@ -14575,6 +15408,7 @@ export type WSEventType =
   | "sandbox_snapshot_status"
   | "sandbox_pause"
   | "sandbox_resume"
+  | "sandbox_disk_policy"
   | "sandbox_status"
   | "engine_heartbeat"
   | "engine_telemetry"
@@ -14775,6 +15609,13 @@ export const WSEventSandboxSnapshotStatus: WSEventType = "sandbox_snapshot_statu
  */
 export const WSEventSandboxPause: WSEventType = "sandbox_pause";
 export const WSEventSandboxResume: WSEventType = "sandbox_resume";
+/**
+ * WSEventSandboxDiskPolicy is API → engine (SandboxDiskPolicy): the
+ * policy its boxd gives out its host's disk by, only to an engine with
+ * EngineCapabilitySandboxDiskPolicy, whenever the policy it reports in
+ * force (EngineCapacity.SandboxDisk) is not the one wanted of it.
+ */
+export const WSEventSandboxDiskPolicy: WSEventType = "sandbox_disk_policy";
 /**
  * WsSandboxDropDiskPayload names the sandbox whose kept disk the engine
  * drops: deleted, placed elsewhere since, or stopped past the API's keep.
@@ -15096,13 +15937,14 @@ export interface WsRemoteUpdating {
  * system snapshot with live CPU, RAM and disk usage, the way engines send
  * telemetry; the server stores it on the remote. Every few minutes a beat
  * also carries the harnesses rediscovered, with each one's account and plan
- * limits freshly probed; the server reconciles them into profiles as at
- * registration.
+ * limits freshly probed, and the first beat after the daemon connects carries
+ * them as found; the server reconciles them into profiles (ReconcileProfiles:
+ * null reports nothing, an empty list none installed).
  */
 export interface WsRemoteHeartbeatPayload {
   status: RemoteStatus;
   system_info?: SystemInfo;
-  harnesses?: HarnessInfo[];
+  harnesses: HarnessInfo[];
 }
 /**
  * WsRemoteExecStart asks the remote to start a command as a durable exec run,
@@ -18771,6 +19613,7 @@ export type EntitlementResource =
   | "sandboxes"
   | "sandbox_vcpus"
   | "sandbox_max_vcpus"
+  | "sandbox_gpus"
   | "sandbox_starts_per_min"
   | "sandbox_kept_disks"
   | "sandbox_snapshots"
@@ -18810,6 +19653,12 @@ export const ResourceSandboxVCPUs: EntitlementResource = "sandbox_vcpus";
  * vCPUs, and memory up to 2 GiB for each.
  */
 export const ResourceSandboxMaxVCPUs: EntitlementResource = "sandbox_max_vcpus";
+/**
+ * ResourceSandboxGPUs is how many GPUs one sandbox may have. No row is
+ * none (LimitClosed): GPU sandboxes are the Enterprise plan's, or a
+ * team's own override.
+ */
+export const ResourceSandboxGPUs: EntitlementResource = "sandbox_gpus";
 /**
  * ResourceSandboxStartsPerMin is how many sandboxes a team may create
  * or start in a minute.
@@ -19109,6 +19958,7 @@ export type NotificationType =
   | "task_complete"
   | "task_failed"
   | "data_export"
+  | "account_deletion"
   | "system_alert"
   | "maintenance"
   | "tos_update"
@@ -19157,6 +20007,11 @@ export const NotificationTypeTaskFailed: NotificationType = "task_failed";
  * Data export
  */
 export const NotificationTypeDataExport: NotificationType = "data_export";
+/**
+ * Account deletion: sent once, when the deletion is queued. Not gated by
+ * the person's preferences.
+ */
+export const NotificationTypeAccountDeletion: NotificationType = "account_deletion";
 /**
  * System notifications
  */
@@ -19512,13 +20367,15 @@ export type StoreResourceType =
   | "flow"
   | "skill"
   | "knowledge"
-  | "mcp";
+  | "mcp"
+  | "artifact";
 export const StoreResourceApp: StoreResourceType = "app";
 export const StoreResourceAgent: StoreResourceType = "agent";
 export const StoreResourceFlow: StoreResourceType = "flow";
 export const StoreResourceSkill: StoreResourceType = "skill";
 export const StoreResourceKnowledge: StoreResourceType = "knowledge";
 export const StoreResourceMCP: StoreResourceType = "mcp";
+export const StoreResourceArtifact: StoreResourceType = "artifact";
 /**
  * StoreListingStatus is the lifecycle of a listing.
  */
