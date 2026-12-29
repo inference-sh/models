@@ -550,6 +550,7 @@ class CreateAppRequest(TypedDict, total=False):
 class SkillPublishRequest(TypedDict, total=False):
     namespace: str
     name: str
+    title: str
     description: str
     category: str
     repo_url: str
@@ -1093,6 +1094,11 @@ class CredentialRequirement(TypedDict, total=False):
     optional: bool
     secrets: List[str]
     scopes: List[str]
+    # Resources are provider-defined ids of what the login may reach: for
+    # github-app, repositories as "owner/repo". Empty means everything the
+    # login reaches. A run's token is minted for these alone, and a
+    # provider that cannot mint one refuses the read (never a broader token).
+    resources: List[str]
     # Provider describes the company the credential belongs to, for a
     # catalog row that does not exist yet. Its slug defaults to the
     # credential slug.
@@ -3383,6 +3389,13 @@ class CreateSandboxRequest(TypedDict, total=False):
     # a snapshot kept on an engine of the workspace alone is private
     # when this is left out.
     infra: Infra
+    # Engines pins the sandbox to these of the workspace's own engines, by
+    # id or name (a name two share is refused; the sandbox keeps their
+    # ids): it is placed on one of them only, on every start, and waits
+    # while none is online or has room, then fails after the wait for
+    # room. Needs infra private, which leaving infra out means. At most 10
+    # (sandbox.MaxEngines).
+    engines: List[str]
     # Credentials are the logins the box gets, by provider (slug), as a
     # run of its owner resolves them (e.g. [{"slug":"github-app"}]). Only
     # keys a provider binds to hosts: the box holds placeholders, the
@@ -6333,6 +6346,12 @@ class SurveyResponseDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False
 # launch_configuration and no envs: the boot script carries the engine's
 # enrollment token (models.ToInstanceDTO).
 class InstanceDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
+    # EngineID and RemoteID are the engine and the computer on the machine.
+    engine_id: Optional[str]
+    remote_id: Optional[str]
+    # ActiveAt is when the machine came up and its paid time started; absent
+    # before.
+    active_at: Optional[str]
     cloud: InstanceCloudProvider
     name: str
     region: str
@@ -6551,6 +6570,8 @@ class SandboxDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # Infra is whose engines the sandbox runs on: cloud, private or
     # private_first.
     infra: Infra
+    # Engines are the engines it is pinned to; absent when it is not.
+    engines: List[str]
     desired_state: SandboxDesiredState
     status: SandboxStatus
     status_reason: str

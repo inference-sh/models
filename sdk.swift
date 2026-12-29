@@ -2171,6 +2171,7 @@ public struct CreateAppRequest: Codable, Sendable {
 public struct SkillPublishRequest: Codable, Sendable {
     public var namespace: String?
     public var name: String
+    public var title: String?
     public var description: String?
     public var category: String?
     public var repoUrl: String?
@@ -2191,6 +2192,7 @@ public struct SkillPublishRequest: Codable, Sendable {
     public init(
         namespace: String? = nil,
         name: String = "",
+        title: String? = nil,
         description: String? = nil,
         category: String? = nil,
         repoUrl: String? = nil,
@@ -2210,6 +2212,7 @@ public struct SkillPublishRequest: Codable, Sendable {
     ) {
         self.namespace = namespace
         self.name = name
+        self.title = title
         self.description = description
         self.category = category
         self.repoUrl = repoUrl
@@ -2231,6 +2234,7 @@ public struct SkillPublishRequest: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case namespace = "namespace"
         case name = "name"
+        case title = "title"
         case description = "description"
         case category = "category"
         case repoUrl = "repo_url"
@@ -4003,6 +4007,11 @@ public struct CredentialRequirement: Codable, Sendable {
     public var optional: Bool?
     public var secrets: [String]?
     public var scopes: [String]?
+    /// Resources are provider-defined ids of what the login may reach: for
+    /// github-app, repositories as "owner/repo". Empty means everything the
+    /// login reaches. A run's token is minted for these alone, and a
+    /// provider that cannot mint one refuses the read (never a broader token).
+    public var resources: [String]?
     /// Provider describes the company the credential belongs to, for a
     /// catalog row that does not exist yet. Its slug defaults to the
     /// credential slug.
@@ -4042,6 +4051,7 @@ public struct CredentialRequirement: Codable, Sendable {
         optional: Bool? = nil,
         secrets: [String]? = nil,
         scopes: [String]? = nil,
+        resources: [String]? = nil,
         provider: CompanySeed? = nil,
         auth: AuthMethod? = nil,
         mode: SandboxCredentialMode? = nil,
@@ -4057,6 +4067,7 @@ public struct CredentialRequirement: Codable, Sendable {
         self.optional = optional
         self.secrets = secrets
         self.scopes = scopes
+        self.resources = resources
         self.provider = provider
         self.auth = auth
         self.mode = mode
@@ -4074,6 +4085,7 @@ public struct CredentialRequirement: Codable, Sendable {
         case optional = "optional"
         case secrets = "secrets"
         case scopes = "scopes"
+        case resources = "resources"
         case provider = "provider"
         case auth = "auth"
         case mode = "mode"
@@ -12253,6 +12265,12 @@ public struct InstanceDTO: Codable, Sendable {
     public var teamId: String
     @Indirect public var team: TeamRelationDTO?
     public var visibility: Visibility
+    /// EngineID and RemoteID are the engine and the computer on the machine.
+    public var engineId: String?
+    public var remoteId: String?
+    /// ActiveAt is when the machine came up and its paid time started; absent
+    /// before.
+    public var activeAt: String?
     public var cloud: InstanceCloudProvider
     public var name: String
     public var region: String
@@ -12288,6 +12306,9 @@ public struct InstanceDTO: Codable, Sendable {
         teamId: String = "",
         team: TeamRelationDTO? = nil,
         visibility: Visibility,
+        engineId: String? = nil,
+        remoteId: String? = nil,
+        activeAt: String? = nil,
         cloud: InstanceCloudProvider,
         name: String = "",
         region: String = "",
@@ -12322,6 +12343,9 @@ public struct InstanceDTO: Codable, Sendable {
         self.teamId = teamId
         self.team = team
         self.visibility = visibility
+        self.engineId = engineId
+        self.remoteId = remoteId
+        self.activeAt = activeAt
         self.cloud = cloud
         self.name = name
         self.region = region
@@ -12358,6 +12382,9 @@ public struct InstanceDTO: Codable, Sendable {
         case teamId = "team_id"
         case team = "team"
         case visibility = "visibility"
+        case engineId = "engine_id"
+        case remoteId = "remote_id"
+        case activeAt = "active_at"
         case cloud = "cloud"
         case name = "name"
         case region = "region"
@@ -16301,6 +16328,13 @@ public struct CreateSandboxRequest: Codable, Sendable {
     /// a snapshot kept on an engine of the workspace alone is private
     /// when this is left out.
     public var infra: Infra?
+    /// Engines pins the sandbox to these of the workspace's own engines, by
+    /// id or name (a name two share is refused; the sandbox keeps their
+    /// ids): it is placed on one of them only, on every start, and waits
+    /// while none is online or has room, then fails after the wait for
+    /// room. Needs infra private, which leaving infra out means. At most 10
+    /// (sandbox.MaxEngines).
+    public var engines: [String]?
     /// Credentials are the logins the box gets, by provider (slug), as a
     /// run of its owner resolves them (e.g. [{"slug":"github-app"}]). Only
     /// keys a provider binds to hosts: the box holds placeholders, the
@@ -16363,6 +16397,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         memoryMib: Int? = nil,
         diskMib: Int? = nil,
         infra: Infra? = nil,
+        engines: [String]? = nil,
         credentials: [SandboxCredential]? = nil,
         idleTimeoutSeconds: Int? = nil,
         fromSnapshotId: String? = nil,
@@ -16377,6 +16412,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         self.memoryMib = memoryMib
         self.diskMib = diskMib
         self.infra = infra
+        self.engines = engines
         self.credentials = credentials
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.fromSnapshotId = fromSnapshotId
@@ -16393,6 +16429,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         case memoryMib = "memory_mib"
         case diskMib = "disk_mib"
         case infra = "infra"
+        case engines = "engines"
         case credentials = "credentials"
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case fromSnapshotId = "from_snapshot_id"
@@ -16515,6 +16552,8 @@ public struct SandboxDTO: Codable, Sendable {
     /// Infra is whose engines the sandbox runs on: cloud, private or
     /// private_first.
     public var infra: Infra
+    /// Engines are the engines it is pinned to; absent when it is not.
+    public var engines: [String]?
     public var desiredState: SandboxDesiredState
     public var status: SandboxStatus
     public var statusReason: String?
@@ -16591,6 +16630,7 @@ public struct SandboxDTO: Codable, Sendable {
         gpuModel: String? = nil,
         priceEstimate: SandboxPriceEstimate? = nil,
         infra: Infra,
+        engines: [String]? = nil,
         desiredState: SandboxDesiredState,
         status: SandboxStatus,
         statusReason: String? = nil,
@@ -16632,6 +16672,7 @@ public struct SandboxDTO: Codable, Sendable {
         self.gpuModel = gpuModel
         self.priceEstimate = priceEstimate
         self.infra = infra
+        self.engines = engines
         self.desiredState = desiredState
         self.status = status
         self.statusReason = statusReason
@@ -16675,6 +16716,7 @@ public struct SandboxDTO: Codable, Sendable {
         case gpuModel = "gpu_model"
         case priceEstimate = "price_estimate"
         case infra = "infra"
+        case engines = "engines"
         case desiredState = "desired_state"
         case status = "status"
         case statusReason = "status_reason"

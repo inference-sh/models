@@ -907,6 +907,7 @@ type CreateAppRequest struct {
 type SkillPublishRequest struct {
 	Namespace              string            `json:"namespace,omitempty"`
 	Name                   string            `json:"name"`
+	Title                  string            `json:"title,omitempty"`
 	Description            string            `json:"description,omitempty"`
 	Category               string            `json:"category,omitempty"`
 	RepoURL                string            `json:"repo_url,omitempty"`
@@ -6055,29 +6056,35 @@ type ChatTraceDTO struct {
 type InstanceDTO struct {
 	BaseModelDTO       `tstype:",extends"`
 	PermissionModelDTO `tstype:",extends"`
-	Cloud              InstanceCloudProvider `json:"cloud"`
-	Name               string                `json:"name"`
-	Region             string                `json:"region"`
-	ShadeCloud         bool                  `json:"shade_cloud"`
-	ShadeInstanceType  string                `json:"shade_instance_type"`
-	CloudInstanceType  string                `json:"cloud_instance_type"`
-	CloudAssignedID    string                `json:"cloud_assigned_id"`
-	OS                 string                `json:"os,omitempty"`
-	SSHKeyID           string                `json:"ssh_key_id,omitempty"`
-	SSHUser            string                `json:"ssh_user"`
-	SSHPort            int                   `json:"ssh_port"`
-	IP                 string                `json:"ip"`
-	Status             InstanceStatus        `json:"status"`
-	CostEstimate       string                `json:"cost_estimate"`
-	HourlyPrice        int                   `json:"hourly_price"`
-	RentalType         InstanceRentalType    `json:"rental_type,omitempty"`
-	TemplateID         string                `json:"template_id,omitempty"`
-	VolumeIDs          []string              `json:"volume_ids,omitempty"`
-	Tags               []string              `json:"tags,omitempty"`
-	Configuration      any                   `json:"configuration,omitempty"`
-	AutoDelete         any                   `json:"auto_delete,omitempty"`
-	Alert              any                   `json:"alert,omitempty"`
-	VolumeMount        any                   `json:"volume_mount,omitempty"`
+	// EngineID and RemoteID are the engine and the computer on the machine.
+	EngineID *string `json:"engine_id,omitempty"`
+	RemoteID *string `json:"remote_id,omitempty"`
+	// ActiveAt is when the machine came up and its paid time started; absent
+	// before.
+	ActiveAt          *time.Time            `json:"active_at,omitempty"`
+	Cloud             InstanceCloudProvider `json:"cloud"`
+	Name              string                `json:"name"`
+	Region            string                `json:"region"`
+	ShadeCloud        bool                  `json:"shade_cloud"`
+	ShadeInstanceType string                `json:"shade_instance_type"`
+	CloudInstanceType string                `json:"cloud_instance_type"`
+	CloudAssignedID   string                `json:"cloud_assigned_id"`
+	OS                string                `json:"os,omitempty"`
+	SSHKeyID          string                `json:"ssh_key_id,omitempty"`
+	SSHUser           string                `json:"ssh_user"`
+	SSHPort           int                   `json:"ssh_port"`
+	IP                string                `json:"ip"`
+	Status            InstanceStatus        `json:"status"`
+	CostEstimate      string                `json:"cost_estimate"`
+	HourlyPrice       int                   `json:"hourly_price"`
+	RentalType        InstanceRentalType    `json:"rental_type,omitempty"`
+	TemplateID        string                `json:"template_id,omitempty"`
+	VolumeIDs         []string              `json:"volume_ids,omitempty"`
+	Tags              []string              `json:"tags,omitempty"`
+	Configuration     any                   `json:"configuration,omitempty"`
+	AutoDelete        any                   `json:"auto_delete,omitempty"`
+	Alert             any                   `json:"alert,omitempty"`
+	VolumeMount       any                   `json:"volume_mount,omitempty"`
 }
 
 // InstanceTypeDTO is the API representation of a cloud instance type.
@@ -7279,6 +7286,14 @@ type RemoteDTO struct {
 	// LastUpdate is the last update the remote was asked for and how it
 	// went; nil when it was never asked.
 	LastUpdate *UpdateStatus `json:"last_update,omitempty"`
+	// SandboxID is the managed sandbox the remote belongs to; absent for a
+	// machine someone connected. Deleting the sandbox deletes the remote,
+	// which cannot be deleted alone. To list only connected machines,
+	// filter sandbox_id with is_null.
+	SandboxID *string `json:"sandbox_id,omitempty"`
+	// Instance is the rented machine the remote is; absent for any other
+	// and in lists. Ending the rental deletes the remote, which cannot be deleted alone.
+	Instance *InstanceDTO `json:"instance,omitempty"`
 }
 
 // ProfileDTO is the API response for one harness-plus-account slot on a remote.
@@ -8005,6 +8020,13 @@ type CreateSandboxRequest struct {
 	// a snapshot kept on an engine of the workspace alone is private
 	// when this is left out.
 	Infra Infra `json:"infra,omitempty"`
+	// Engines pins the sandbox to these of the workspace's own engines, by
+	// id or name (a name two share is refused; the sandbox keeps their
+	// ids): it is placed on one of them only, on every start, and waits
+	// while none is online or has room, then fails after the wait for
+	// room. Needs infra private, which leaving infra out means. At most 10
+	// (sandbox.MaxEngines).
+	Engines []string `json:"engines,omitempty"`
 	// Credentials are the logins the box gets, by provider (slug), as a
 	// run of its owner resolves them (e.g. [{"slug":"github-app"}]). Only
 	// keys a provider binds to hosts: the box holds placeholders, the
@@ -8141,7 +8163,9 @@ type SandboxDTO struct {
 	PriceEstimate *SandboxPriceEstimate `json:"price_estimate,omitempty"`
 	// Infra is whose engines the sandbox runs on: cloud, private or
 	// private_first.
-	Infra        Infra               `json:"infra"`
+	Infra Infra `json:"infra"`
+	// Engines are the engines it is pinned to; absent when it is not.
+	Engines      []string            `json:"engines,omitempty"`
 	DesiredState SandboxDesiredState `json:"desired_state"`
 	Status       SandboxStatus       `json:"status"`
 	StatusReason string              `json:"status_reason,omitempty"`
