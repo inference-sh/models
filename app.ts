@@ -44,6 +44,13 @@ export interface CredentialRequirement {
   secrets?: string[];
   scopes?: string[];
   /**
+   * Resources are provider-defined ids of what the login may reach: for
+   * github-app, repositories as "owner/repo". Empty means everything the
+   * login reaches. A run's token is minted for these alone, and a
+   * provider that cannot mint one refuses the read (never a broader token).
+   */
+  resources?: string[];
+  /**
    * Provider describes the company the credential belongs to, for a
    * catalog row that does not exist yet. Its slug defaults to the
    * credential slug.
@@ -118,6 +125,7 @@ export interface CredentialRequirementWire {
   optional: boolean;
   secrets: string[];
   scopes: string[];
+  resources: string[];
   provider: any;
   company: any;
   auth: any;

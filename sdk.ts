@@ -861,6 +861,7 @@ export interface CreateAppRequest {
 export interface SkillPublishRequest {
   namespace?: string;
   name: string;
+  title?: string;
   description?: string;
   category?: string;
   repo_url?: string;
@@ -2122,6 +2123,13 @@ export interface CredentialRequirement {
   optional?: boolean;
   secrets?: string[];
   scopes?: string[];
+  /**
+   * Resources are provider-defined ids of what the login may reach: for
+   * github-app, repositories as "owner/repo". Empty means everything the
+   * login reaches. A run's token is minted for these alone, and a
+   * provider that cannot mint one refuses the read (never a broader token).
+   */
+  resources?: string[];
   /**
    * Provider describes the company the credential belongs to, for a
    * catalog row that does not exist yet. Its slug defaults to the
@@ -6115,6 +6123,16 @@ export interface ChatTraceDTO {
  * enrollment token (models.ToInstanceDTO).
  */
 export interface InstanceDTO extends BaseModelDTO, PermissionModelDTO {
+  /**
+   * EngineID and RemoteID are the engine and the computer on the machine.
+   */
+  engine_id?: string;
+  remote_id?: string;
+  /**
+   * ActiveAt is when the machine came up and its paid time started; absent
+   * before.
+   */
+  active_at?: string /* RFC3339 */;
   cloud: InstanceCloudProvider;
   name: string;
   region: string;
@@ -7462,6 +7480,15 @@ export interface CreateSandboxRequest {
    */
   infra?: Infra;
   /**
+   * Engines pins the sandbox to these of the workspace's own engines, by
+   * id or name (a name two share is refused; the sandbox keeps their
+   * ids): it is placed on one of them only, on every start, and waits
+   * while none is online or has room, then fails after the wait for
+   * room. Needs infra private, which leaving infra out means. At most 10
+   * (sandbox.MaxEngines).
+   */
+  engines?: string[];
+  /**
    * Credentials are the logins the box gets, by provider (slug), as a
    * run of its owner resolves them (e.g. [{"slug":"github-app"}]). Only
    * keys a provider binds to hosts: the box holds placeholders, the
@@ -7625,6 +7652,10 @@ export interface SandboxDTO extends BaseModelDTO, PermissionModelDTO {
    * private_first.
    */
   infra: Infra;
+  /**
+   * Engines are the engines it is pinned to; absent when it is not.
+   */
+  engines?: string[];
   desired_state: SandboxDesiredState;
   status: SandboxStatus;
   status_reason?: string;
