@@ -60,6 +60,13 @@ export interface InternalToolsConfig {
    */
   view?: boolean;
   /**
+   * Lean offers a smaller tool set: no tool takes the _action argument,
+   * and remote_list, remote_glob, remote_grep, view_files, job_list and
+   * job_message are not offered. Calls are handled as without it. Off
+   * unless set to true.
+   */
+  lean?: boolean;
+  /**
    * SandboxCredentials is the old place of the agent's credentials
    * (AgentConfigInput.Credentials), still read: a write folds it into
    * credentials (a credentials entry wins on a slug both name) and
@@ -781,6 +788,14 @@ export interface ApiAgentRunRequest {
    * with POST /chats/{id}/project.
    */
   project_id?: string;
+  /**
+   * Remote binds the chat to one of the caller's remotes, by id or name:
+   * its remote_exec and remote file tools take no remote argument and run
+   * on it. A call that names a remote runs there. The caller must be
+   * allowed to use the remote, when it is bound and on every call. Kept
+   * on the chat; absent leaves the chat's as it is.
+   */
+  remote?: string;
 }
 export interface CreateAgentMessageResponse {
   user_message?: ChatMessageDTO;
@@ -4101,6 +4116,11 @@ export interface EngineDTO extends BaseModelDTO, PermissionModelDTO {
   instance?: InstanceDTO;
   config: EngineConfig;
   name: string;
+  /**
+   * RemoteID is the computer the engine runs on, when it was made for one;
+   * a list leaves those out with the filter remote_id is_null.
+   */
+  remote_id?: string;
   api_url: string;
   status: EngineStatus;
   engine_version: string;
@@ -4133,6 +4153,12 @@ export interface EngineDTO extends BaseModelDTO, PermissionModelDTO {
    * left; only GET /engines/{id} works it out.
    */
   allocation?: EngineAllocation;
+  /**
+   * Accepts is the new work the engine takes by its switches
+   * (CapacityPolicy) and their defaults; present only while the platform
+   * enforces them, from GET /engines/{id} and a capacity save.
+   */
+  accepts?: EngineAccepts;
   workers: (WorkerDTO | undefined)[];
 }
 /**
@@ -4371,7 +4397,8 @@ export type AllocationRefusal =
   | "disk_low"
   | "no_room"
   | "no_slot"
-  | "no_gpu";
+  | "no_gpu"
+  | "kept_for_gpus";
 export const AllocationRefusedOff: AllocationRefusal = "off";
 export const AllocationRefusedNotRunning: AllocationRefusal = "not_running";
 export const AllocationRefusedDiskLow: AllocationRefusal = "disk_low";
@@ -4379,13 +4406,38 @@ export const AllocationRefusedNoRoom: AllocationRefusal = "no_room";
 export const AllocationRefusedNoSlot: AllocationRefusal = "no_slot";
 export const AllocationRefusedNoGPU: AllocationRefusal = "no_gpu";
 /**
+ * AllocationRefusedKeptForGPUs: the room left would fit one but for
+ * what is kept back for GPU work (AllocationRoom.KeptForGPUs).
+ */
+export const AllocationRefusedKeptForGPUs: AllocationRefusal = "kept_for_gpus";
+/**
  * AllocationNewSandboxes is what becomes of a new sandbox: whether the
  * options let it in, and how many more of Size, the default one, fit now.
  * Fits is 0 when Refused is set. The pool's quota and the team's limits,
  * which are no engine's, are not counted.
+ * Takes, Fits, Size and Refused are for the kind the engine takes by
+ * today's rule: GPU sandboxes on a GPU-sandbox engine, else the others.
+ * Sandboxes and GPUSandboxes answer for each kind, by the rule in force:
+ * the engine's switches once the platform enforces them (its accepts is
+ * present), else today's.
  */
-export interface AllocationNewSandboxes {
+export interface AllocationNewSandboxes extends AllocationNewSandboxKind {
   takes: AllocationTakes;
+  /**
+   * Sandboxes are those that ask for no GPU.
+   */
+  sandboxes: AllocationNewSandboxKind;
+  /**
+   * GPUSandboxes are those that ask for a GPU; absent on an engine that
+   * has no GPUs for sandboxes (EngineCapabilitySandboxGPUs).
+   */
+  gpu_sandboxes?: AllocationNewSandboxKind;
+}
+/**
+ * AllocationNewSandboxKind is how many more new sandboxes of one kind, of
+ * Size, its default, fit now. Fits is 0 when Refused is set.
+ */
+export interface AllocationNewSandboxKind {
   fits: number /* int */;
   size: AllocationAmount;
   refused?: AllocationRefusal;
@@ -4832,24 +4884,39 @@ export interface SandboxDisk {
 }
 /**
  * EngineCapacityPolicy is what the engine's owner set for its room from the
- * app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
- * the API may give out more than it has. The API applies it; the engine is
- * told nothing but the CPU slots it gets at its next register. A nil field
- * keeps the default.
+ * app (POST or PATCH /engines/{id}/capacity): which new work it takes and
+ * how far the API may give out more than it has. The API applies it; the
+ * engine is told nothing but the CPU slots it gets at its next register. A
+ * nil field keeps the default.
+ * Tasks, GPUTasks, Sandboxes and GPUSandboxes are the switches for the four
+ * kinds of new work: apps without a GPU, apps with a GPU, sandboxes without
+ * a GPU, sandboxes with a GPU. Work already on the engine runs until it
+ * ends. Where one is nil the engine's hardware decides: an engine with GPUs
+ * takes GPU work only, one without CPU work only, and GPU sandboxes are
+ * off. The switches decide once the platform enforces them (the engine's
+ * accepts is then present); until then Sandboxes and GPUSandboxes work as
+ * they did, and Tasks and GPUTasks change nothing.
  */
 export interface EngineCapacityPolicy {
   /**
-   * Sandboxes false keeps new sandboxes off the engine; boxes already on
-   * it run until they stop. Nil is on, for an engine that reports
-   * EngineCapabilitySandboxes.
+   * Tasks: apps that ask for no GPU.
+   */
+  tasks?: boolean;
+  /**
+   * GPUTasks: apps that ask for a GPU. While GPUSandboxes is on the
+   * engine's GPUs are given to sandboxes, so it takes none, whatever
+   * this says.
+   */
+  gpu_tasks?: boolean;
+  /**
+   * Sandboxes: sandboxes that ask for no GPU. Until the switches are
+   * enforced, false keeps new sandboxes off the engine and nil is on.
    */
   sandboxes?: boolean;
   /**
-   * GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
-   * the sandboxes that ask for a GPU it has for them
-   * (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
-   * Sandboxes says. Nil or false, no sandbox that asks for a GPU is
-   * placed on it.
+   * GPUSandboxes: sandboxes that ask for a GPU the engine has for them
+   * (EngineCapabilitySandboxGPUs). Until the switches are enforced, true
+   * also keeps every other sandbox off the engine.
    */
   gpu_sandboxes?: boolean;
   /**
@@ -4868,6 +4935,50 @@ export interface EngineCapacityPolicy {
    */
   cpu_slots?: number /* int */;
 }
+/**
+ * EngineCapacityPatch is PATCH /engines/{id}/capacity: the fields of
+ * EngineCapacityPolicy to change, the same keys (a test holds them so). A field left out keeps what is stored,
+ * null puts it back to its default, a value sets it. It answers the engine.
+ */
+export interface EngineCapacityPatch {
+  tasks?: boolean | null;
+  gpu_tasks?: boolean | null;
+  sandboxes?: boolean | null;
+  gpu_sandboxes?: boolean | null;
+  cpu_overcommit?: number | null;
+  memory_overcommit?: number | null;
+  cpu_slots?: number | null;
+}
+/**
+ * EngineAccepts is the new work an engine takes now, by its switches
+ * (EngineCapacityPolicy) and their defaults. It is present only while the
+ * platform enforces the switches.
+ */
+export interface EngineAccepts {
+  tasks: AcceptsSwitch;
+  gpu_tasks: AcceptsSwitch;
+  sandboxes: AcceptsSwitch;
+  gpu_sandboxes: AcceptsSwitch;
+}
+/**
+ * AcceptsSwitch is one switch: whether the engine takes that kind (On), and
+ * whether it would with the switch put back to its default (Default).
+ * Reason says why it does not take it while the switch says it may.
+ */
+export interface AcceptsSwitch {
+  on: boolean;
+  default: boolean;
+  reason?: AcceptsReason;
+}
+/**
+ * AcceptsReason is AcceptsSwitch.Reason.
+ */
+export type AcceptsReason = "gpus_given_to_sandboxes";
+/**
+ * AcceptsGPUsToSandboxes: the engine gives its GPUs to sandboxes
+ * (gpu_sandboxes), so it takes no app that asks for one.
+ */
+export const AcceptsGPUsToSandboxes: AcceptsReason = "gpus_given_to_sandboxes";
 /**
  * EngineCapacityLimit bounds a field of EngineCapacityPolicy.
  */
@@ -8735,6 +8846,12 @@ export interface TaskDTO extends BaseModelDTO, PermissionModelDTO {
    * task that ran without the gateway.
    */
   egress?: TaskEgress;
+  /**
+   * Prompt is set on an agent's model call: hashes of what it sent and,
+   * in prompt.prefix, whether it kept the chat's previous call's prompt
+   * byte for byte. The per-message chain is stored, not sent.
+   */
+  prompt?: PromptRecord;
   session_id?: string;
   session_timeout?: number /* int */;
   /**
@@ -10668,6 +10785,14 @@ export interface ChatData {
    * chat takes its parent's.
    */
   infra?: Infra;
+  /**
+   * Remote is the id of the remote the chat is bound to: its remote_exec
+   * and remote file tools take no remote argument, and a call that names
+   * none runs there. Set by whoever starts the chat (ApiAgentRunRequest.
+   * Remote), after the same access check a call makes; every call checks
+   * it again. A sub-agent's chat takes its parent's.
+   */
+  remote?: string;
 }
 /**
  * ChatOrigin is how a chat came to be. A chat list shows a person's own
@@ -12533,6 +12658,93 @@ export const PolicySubjectUser: PolicySubject = "user";
 export const PolicySubjectTeam: PolicySubject = "team";
 export const PolicySubjectOrg: PolicySubject = "org";
 export const PolicySubjectPlatform: PolicySubject = "platform";
+/**
+ * PromptRecord is what an agent's model call sent, as hashes, and how it
+ * compares with the chat's previous model call (models.HashPrompt,
+ * models.ComparePrompt). A provider's prompt cache reuses only a prefix that
+ * is byte-identical to an earlier request, so a prefix the loop rewrote shows
+ * here as a break.
+ * Hashes are xxhash64 of the bytes in the task input, as 16 hex digits.
+ */
+export interface PromptRecord {
+  /**
+   * Model is the app and version the call ran on (app_id@version).
+   */
+  model: string;
+  /**
+   * Agent is the chat's agent version when the call was made.
+   */
+  agent?: string;
+  /**
+   * Compaction is the chat's latest ready compaction marker.
+   */
+  compaction?: string;
+  /**
+   * System is the hash of the system_prompt value.
+   */
+  system: string;
+  /**
+   * Tools is the hash of the tools value.
+   */
+  tools: string;
+  /**
+   * Messages counts the messages sent: the context and the prompt turn.
+   */
+  messages: number /* int */;
+  /**
+   * Chain holds chain hashes over the messages in send order:
+   * h_i = xxhash(h_{i-1} || message i). With Stride 0 or 1 it has one per
+   * message; above PromptChainCap messages it holds every Stride-th
+   * (indexes Stride-1, 2*Stride-1, ...) and the last. Stored on the task,
+   * left out of the API response.
+   */
+  chain?: string[];
+  stride?: number /* int */;
+  /**
+   * Prefix compares this call with the chat's previous model call. Nil
+   * when there is none with a record.
+   */
+  prefix?: PromptPrefix;
+}
+/**
+ * PromptPrefix is how a model call's prompt compares with the previous
+ * call's in the same chat.
+ */
+export interface PromptPrefix {
+  prev_task_id: string;
+  /**
+   * Kept is true when everything the previous call sent (model, system
+   * prompt, tools, messages) is a byte-identical prefix of this call.
+   */
+  kept: boolean;
+  model_same: boolean;
+  system_same: boolean;
+  tools_same: boolean;
+  /**
+   * MessagesKept is how many of the previous call's messages this call
+   * sends unchanged, in place; MessagesPrev is how many it sent.
+   */
+  messages_kept: number /* int */;
+  messages_prev: number /* int */;
+  /**
+   * FirstDiffIndex is the first message that differs (= MessagesKept),
+   * nil when all were kept. FirstDiffApprox: the previous chain was
+   * sampled, so the message differs at or after this index, before the
+   * next sampled one.
+   */
+  first_diff_index?: number /* int */;
+  first_diff_approx?: boolean;
+  /**
+   * Broken is the first part, in send order, that differs: model,
+   * system, tools or messages. Empty when Kept.
+   */
+  broken?: string;
+  /**
+   * Reason labels an expected break (PromptBreak*). Empty when Kept, or
+   * when nothing the loop knows of explains the break.
+   */
+  reason?: string;
+}
 /**
  * FunctionKind is how an app function talks to its caller.
  */

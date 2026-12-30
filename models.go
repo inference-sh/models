@@ -161,6 +161,11 @@ type InternalToolsConfig struct {
 	// it has the URL of. Only for a model that takes images or files. On
 	// unless set to false.
 	View *bool `json:"view,omitempty" yaml:"view,omitempty"`
+	// Lean offers a smaller tool set: no tool takes the _action argument,
+	// and remote_list, remote_glob, remote_grep, view_files, job_list and
+	// job_message are not offered. Calls are handled as without it. Off
+	// unless set to true.
+	Lean *bool `json:"lean,omitempty" yaml:"lean,omitempty"`
 	// SandboxCredentials is the old place of the agent's credentials
 	// (AgentConfigInput.Credentials), still read: a write folds it into
 	// credentials (a credentials entry wins on a slug both name) and
@@ -834,6 +839,12 @@ type ApiAgentRunRequest struct {
 	// when the message posts into an existing chat (chat_id): a chat moves
 	// with POST /chats/{id}/project.
 	ProjectID *string `json:"project_id,omitempty"`
+	// Remote binds the chat to one of the caller's remotes, by id or name:
+	// its remote_exec and remote file tools take no remote argument and run
+	// on it. A call that names a remote runs there. The caller must be
+	// allowed to use the remote, when it is bound and on every call. Kept
+	// on the chat; absent leaves the chat's as it is.
+	Remote string `json:"remote,omitempty"`
 }
 
 type CreateAgentMessageResponse struct {
@@ -4227,9 +4238,12 @@ type EngineDTO struct {
 	Instance           *InstanceDTO `json:"instance"`
 	Config             EngineConfig `json:"config"`
 	Name               string       `json:"name"`
-	APIURL             string       `json:"api_url"`
-	Status             EngineStatus `json:"status"`
-	EngineVersion      string       `json:"engine_version"`
+	// RemoteID is the computer the engine runs on, when it was made for one;
+	// a list leaves those out with the filter remote_id is_null.
+	RemoteID      *string      `json:"remote_id,omitempty"`
+	APIURL        string       `json:"api_url"`
+	Status        EngineStatus `json:"status"`
+	EngineVersion string       `json:"engine_version"`
 	// EnginePin is the version the engine is held on; empty follows stable.
 	EnginePin string `json:"engine_pin,omitempty"`
 	// Capabilities are what the engine last reported it can do.
@@ -4247,7 +4261,11 @@ type EngineDTO struct {
 	// Allocation is what the API has given out of the engine and what is
 	// left; only GET /engines/{id} works it out.
 	Allocation *EngineAllocation `json:"allocation,omitempty"`
-	Workers    []*WorkerDTO      `json:"workers"`
+	// Accepts is the new work the engine takes by its switches
+	// (CapacityPolicy) and their defaults; present only while the platform
+	// enforces them, from GET /engines/{id} and a capacity save.
+	Accepts *EngineAccepts `json:"accepts,omitempty"`
+	Workers []*WorkerDTO   `json:"workers"`
 }
 
 // EngineUpdateRequest names the release an engine should install: "stable",
@@ -4467,14 +4485,34 @@ const (
 	AllocationRefusedNoRoom     AllocationRefusal = "no_room"
 	AllocationRefusedNoSlot     AllocationRefusal = "no_slot"
 	AllocationRefusedNoGPU      AllocationRefusal = "no_gpu"
+	// AllocationRefusedKeptForGPUs: the room left would fit one but for
+	// what is kept back for GPU work (AllocationRoom.KeptForGPUs).
+	AllocationRefusedKeptForGPUs AllocationRefusal = "kept_for_gpus"
 )
 
 // AllocationNewSandboxes is what becomes of a new sandbox: whether the
 // options let it in, and how many more of Size, the default one, fit now.
 // Fits is 0 when Refused is set. The pool's quota and the team's limits,
 // which are no engine's, are not counted.
+//
+// Takes, Fits, Size and Refused are for the kind the engine takes by
+// today's rule: GPU sandboxes on a GPU-sandbox engine, else the others.
+// Sandboxes and GPUSandboxes answer for each kind, by the rule in force:
+// the engine's switches once the platform enforces them (its accepts is
+// present), else today's.
 type AllocationNewSandboxes struct {
-	Takes   AllocationTakes   `json:"takes"`
+	Takes                    AllocationTakes `json:"takes"`
+	AllocationNewSandboxKind `tstype:",extends"`
+	// Sandboxes are those that ask for no GPU.
+	Sandboxes AllocationNewSandboxKind `json:"sandboxes"`
+	// GPUSandboxes are those that ask for a GPU; absent on an engine that
+	// has no GPUs for sandboxes (EngineCapabilitySandboxGPUs).
+	GPUSandboxes *AllocationNewSandboxKind `json:"gpu_sandboxes,omitempty"`
+}
+
+// AllocationNewSandboxKind is how many more new sandboxes of one kind, of
+// Size, its default, fit now. Fits is 0 when Refused is set.
+type AllocationNewSandboxKind struct {
 	Fits    int               `json:"fits"`
 	Size    AllocationAmount  `json:"size"`
 	Refused AllocationRefusal `json:"refused,omitempty"`
@@ -4930,20 +4968,32 @@ type SandboxDisk struct {
 }
 
 // EngineCapacityPolicy is what the engine's owner set for its room from the
-// app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
-// the API may give out more than it has. The API applies it; the engine is
-// told nothing but the CPU slots it gets at its next register. A nil field
-// keeps the default.
+// app (POST or PATCH /engines/{id}/capacity): which new work it takes and
+// how far the API may give out more than it has. The API applies it; the
+// engine is told nothing but the CPU slots it gets at its next register. A
+// nil field keeps the default.
+//
+// Tasks, GPUTasks, Sandboxes and GPUSandboxes are the switches for the four
+// kinds of new work: apps without a GPU, apps with a GPU, sandboxes without
+// a GPU, sandboxes with a GPU. Work already on the engine runs until it
+// ends. Where one is nil the engine's hardware decides: an engine with GPUs
+// takes GPU work only, one without CPU work only, and GPU sandboxes are
+// off. The switches decide once the platform enforces them (the engine's
+// accepts is then present); until then Sandboxes and GPUSandboxes work as
+// they did, and Tasks and GPUTasks change nothing.
 type EngineCapacityPolicy struct {
-	// Sandboxes false keeps new sandboxes off the engine; boxes already on
-	// it run until they stop. Nil is on, for an engine that reports
-	// EngineCapabilitySandboxes.
+	// Tasks: apps that ask for no GPU.
+	Tasks *bool `json:"tasks,omitempty"`
+	// GPUTasks: apps that ask for a GPU. While GPUSandboxes is on the
+	// engine's GPUs are given to sandboxes, so it takes none, whatever
+	// this says.
+	GPUTasks *bool `json:"gpu_tasks,omitempty"`
+	// Sandboxes: sandboxes that ask for no GPU. Until the switches are
+	// enforced, false keeps new sandboxes off the engine and nil is on.
 	Sandboxes *bool `json:"sandboxes,omitempty"`
-	// GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
-	// the sandboxes that ask for a GPU it has for them
-	// (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
-	// Sandboxes says. Nil or false, no sandbox that asks for a GPU is
-	// placed on it.
+	// GPUSandboxes: sandboxes that ask for a GPU the engine has for them
+	// (EngineCapabilitySandboxGPUs). Until the switches are enforced, true
+	// also keeps every other sandbox off the engine.
 	GPUSandboxes *bool `json:"gpu_sandboxes,omitempty"`
 	// CPUOvercommit and MemoryOvercommit multiply the engine's allocatable
 	// for sandbox placement: 2 gives out twice its CPUs. Nil is the pool's
@@ -4956,6 +5006,33 @@ type EngineCapacityPolicy struct {
 	// Each slot runs one app task, or holds one sandbox on an engine on
 	// slots. Nil is the engine's count.
 	CPUSlots *int `json:"cpu_slots,omitempty"`
+}
+
+// Patched is p with patch, a PATCH /engines/{id}/capacity body
+// (EngineCapacityPatch), laid over it: a key left out keeps p's value,
+// null drops it, a value replaces it. An unknown key or a value of the
+// wrong type is an error. It does not validate the result. p is left as
+// it was: the patch is decoded into a copy made through JSON, so no
+// pointer of p's is written through.
+func (p *EngineCapacityPolicy) Patched(patch map[string]json.RawMessage) (*EngineCapacityPolicy, error) {
+	var out EngineCapacityPolicy
+	if p != nil {
+		stored, err := json.Marshal(p)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(stored, &out); err != nil {
+			return nil, err
+		}
+	}
+	body, err := json.Marshal(patch)
+	if err != nil {
+		return nil, err
+	}
+	if err := strictJSON(body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // Validate refuses ratios and slot counts out of range.
@@ -4999,6 +5076,45 @@ func (p EngineCapacityPolicy) Value() (driver.Value, error) {
 func (p *EngineCapacityPolicy) Scan(value any) error {
 	return JSONScan(p, value, "EngineCapacityPolicy")
 }
+
+// EngineCapacityPatch is PATCH /engines/{id}/capacity: the fields of
+// EngineCapacityPolicy to change, the same keys (a test holds them so). A field left out keeps what is stored,
+// null puts it back to its default, a value sets it. It answers the engine.
+type EngineCapacityPatch struct {
+	Tasks            *bool    `json:"tasks,omitempty" tstype:"boolean | null"`
+	GPUTasks         *bool    `json:"gpu_tasks,omitempty" tstype:"boolean | null"`
+	Sandboxes        *bool    `json:"sandboxes,omitempty" tstype:"boolean | null"`
+	GPUSandboxes     *bool    `json:"gpu_sandboxes,omitempty" tstype:"boolean | null"`
+	CPUOvercommit    *float64 `json:"cpu_overcommit,omitempty" tstype:"number | null"`
+	MemoryOvercommit *float64 `json:"memory_overcommit,omitempty" tstype:"number | null"`
+	CPUSlots         *int     `json:"cpu_slots,omitempty" tstype:"number | null"`
+}
+
+// EngineAccepts is the new work an engine takes now, by its switches
+// (EngineCapacityPolicy) and their defaults. It is present only while the
+// platform enforces the switches.
+type EngineAccepts struct {
+	Tasks        AcceptsSwitch `json:"tasks"`
+	GPUTasks     AcceptsSwitch `json:"gpu_tasks"`
+	Sandboxes    AcceptsSwitch `json:"sandboxes"`
+	GPUSandboxes AcceptsSwitch `json:"gpu_sandboxes"`
+}
+
+// AcceptsSwitch is one switch: whether the engine takes that kind (On), and
+// whether it would with the switch put back to its default (Default).
+// Reason says why it does not take it while the switch says it may.
+type AcceptsSwitch struct {
+	On      bool          `json:"on"`
+	Default bool          `json:"default"`
+	Reason  AcceptsReason `json:"reason,omitempty"`
+}
+
+// AcceptsReason is AcceptsSwitch.Reason.
+type AcceptsReason string
+
+// AcceptsGPUsToSandboxes: the engine gives its GPUs to sandboxes
+// (gpu_sandboxes), so it takes no app that asks for one.
+const AcceptsGPUsToSandboxes AcceptsReason = "gpus_given_to_sandboxes"
 
 // EngineCapacityLimit bounds a field of EngineCapacityPolicy.
 type EngineCapacityLimit int
@@ -7291,9 +7407,25 @@ type RemoteDTO struct {
 	// which cannot be deleted alone. To list only connected machines,
 	// filter sandbox_id with is_null.
 	SandboxID *string `json:"sandbox_id,omitempty"`
-	// Instance is the rented machine the remote is; absent for any other
-	// and in lists. Ending the rental deletes the remote, which cannot be deleted alone.
+	// Instance is the rented machine the remote is; absent for any other.
+	// Ending the rental deletes the remote, which cannot be deleted alone.
 	Instance *InstanceDTO `json:"instance,omitempty"`
+	// Engine is the engine on the machine, which runs apps there; absent when
+	// it has none.
+	Engine *RemoteEngine `json:"engine,omitempty"`
+}
+
+// RemoteEngine is the engine on a remote's machine: what it does there and
+// the GPUs it has, which a remote does not report. The rest is GET /engines/{id}.
+type RemoteEngine struct {
+	ID             string                `json:"id"`
+	Status         EngineStatus          `json:"status"`
+	Capabilities   EngineCapabilities    `json:"capabilities"`
+	CapacityPolicy *EngineCapacityPolicy `json:"capacity_policy,omitempty"`
+	// Accepts is as EngineDTO's: present only while the platform enforces
+	// the switches.
+	Accepts *EngineAccepts `json:"accepts,omitempty"`
+	GPUs    []GPU          `json:"gpus"`
 }
 
 // ProfileDTO is the API response for one harness-plus-account slot on a remote.
@@ -8707,6 +8839,8 @@ type SDKTypes struct {
 	// EngineCapacityPolicy's fields are plain numbers, so their bounds are
 	// rooted here for clients to check against before a write.
 	_engineCapacityLimit EngineCapacityLimit
+	// PATCH /engines/{id}/capacity's body, decoded as a map for its nulls.
+	_engineCapacityPatch EngineCapacityPatch
 	// SandboxDiskPolicy's fields are plain numbers too: its bounds and
 	// defaults are rooted here for its Normal and Valid.
 	_sandboxDiskLimit SandboxDiskLimit
@@ -10351,9 +10485,13 @@ type TaskDTO struct {
 	// Egress is what the task's sandbox moved through the engine's egress
 	// gateway, reported by the engine when the task ended. Absent for a
 	// task that ran without the gateway.
-	Egress         *TaskEgress `json:"egress,omitempty"`
-	SessionID      *string     `json:"session_id,omitempty"`
-	SessionTimeout *int        `json:"session_timeout,omitempty"`
+	Egress *TaskEgress `json:"egress,omitempty"`
+	// Prompt is set on an agent's model call: hashes of what it sent and,
+	// in prompt.prefix, whether it kept the chat's previous call's prompt
+	// byte for byte. The per-message chain is stored, not sent.
+	Prompt         *PromptRecord `json:"prompt,omitempty"`
+	SessionID      *string       `json:"session_id,omitempty"`
+	SessionTimeout *int          `json:"session_timeout,omitempty"`
 	// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
 	AffinityOwner string `json:"affinity_owner,omitempty"`
 	// IsolationKey is TaskDispatchPayload.IsolationKey, set only on a
@@ -13252,6 +13390,12 @@ type ChatData struct {
 	// (ApiAgentRunRequest.Infra, ChatSettingsRequest.Infra); a sub-agent's
 	// chat takes its parent's.
 	Infra Infra `json:"infra,omitempty"`
+	// Remote is the id of the remote the chat is bound to: its remote_exec
+	// and remote file tools take no remote argument, and a call that names
+	// none runs there. Set by whoever starts the chat (ApiAgentRunRequest.
+	// Remote), after the same access check a call makes; every call checks
+	// it again. A sub-agent's chat takes its parent's.
+	Remote string `json:"remote,omitempty"`
 }
 
 // ChatOrigin is how a chat came to be. A chat list shows a person's own
@@ -15240,6 +15384,70 @@ const (
 )
 
 // --------------------
+// source: prompt_record.go
+// --------------------
+
+// PromptRecord is what an agent's model call sent, as hashes, and how it
+// compares with the chat's previous model call (models.HashPrompt,
+// models.ComparePrompt). A provider's prompt cache reuses only a prefix that
+// is byte-identical to an earlier request, so a prefix the loop rewrote shows
+// here as a break.
+//
+// Hashes are xxhash64 of the bytes in the task input, as 16 hex digits.
+type PromptRecord struct {
+	// Model is the app and version the call ran on (app_id@version).
+	Model string `json:"model"`
+	// Agent is the chat's agent version when the call was made.
+	Agent string `json:"agent,omitempty"`
+	// Compaction is the chat's latest ready compaction marker.
+	Compaction string `json:"compaction,omitempty"`
+	// System is the hash of the system_prompt value.
+	System string `json:"system"`
+	// Tools is the hash of the tools value.
+	Tools string `json:"tools"`
+	// Messages counts the messages sent: the context and the prompt turn.
+	Messages int `json:"messages"`
+	// Chain holds chain hashes over the messages in send order:
+	// h_i = xxhash(h_{i-1} || message i). With Stride 0 or 1 it has one per
+	// message; above PromptChainCap messages it holds every Stride-th
+	// (indexes Stride-1, 2*Stride-1, ...) and the last. Stored on the task,
+	// left out of the API response.
+	Chain  []string `json:"chain,omitempty"`
+	Stride int      `json:"stride,omitempty"`
+	// Prefix compares this call with the chat's previous model call. Nil
+	// when there is none with a record.
+	Prefix *PromptPrefix `json:"prefix,omitempty"`
+}
+
+// PromptPrefix is how a model call's prompt compares with the previous
+// call's in the same chat.
+type PromptPrefix struct {
+	PrevTaskID string `json:"prev_task_id"`
+	// Kept is true when everything the previous call sent (model, system
+	// prompt, tools, messages) is a byte-identical prefix of this call.
+	Kept       bool `json:"kept"`
+	ModelSame  bool `json:"model_same"`
+	SystemSame bool `json:"system_same"`
+	ToolsSame  bool `json:"tools_same"`
+	// MessagesKept is how many of the previous call's messages this call
+	// sends unchanged, in place; MessagesPrev is how many it sent.
+	MessagesKept int `json:"messages_kept"`
+	MessagesPrev int `json:"messages_prev"`
+	// FirstDiffIndex is the first message that differs (= MessagesKept),
+	// nil when all were kept. FirstDiffApprox: the previous chain was
+	// sampled, so the message differs at or after this index, before the
+	// next sampled one.
+	FirstDiffIndex  *int `json:"first_diff_index,omitempty"`
+	FirstDiffApprox bool `json:"first_diff_approx,omitempty"`
+	// Broken is the first part, in send order, that differs: model,
+	// system, tools or messages. Empty when Kept.
+	Broken string `json:"broken,omitempty"`
+	// Reason labels an expected break (PromptBreak*). Empty when Kept, or
+	// when nothing the loop knows of explains the break.
+	Reason string `json:"reason,omitempty"`
+}
+
+// --------------------
 // source: remote.go
 // --------------------
 
@@ -16866,4 +17074,11 @@ func isHostAny(hosts []string) bool {
 // (models.IsHostSuffix, which this package cannot import).
 func isHostSuffix(entry string) bool {
 	return strings.HasPrefix(strings.TrimSpace(entry), ".")
+}
+
+// strictJSON decodes data into v, refusing keys v does not have.
+func strictJSON(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
