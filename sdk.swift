@@ -148,6 +148,11 @@ public struct InternalToolsConfig: Codable, Sendable {
     /// it has the URL of. Only for a model that takes images or files. On
     /// unless set to false.
     public var view: Bool?
+    /// Lean offers a smaller tool set: no tool takes the _action argument,
+    /// and remote_list, remote_glob, remote_grep, view_files, job_list and
+    /// job_message are not offered. Calls are handled as without it. Off
+    /// unless set to true.
+    public var lean: Bool?
     /// SandboxCredentials is the old place of the agent's credentials
     /// (AgentConfigInput.Credentials), still read: a write folds it into
     /// credentials (a credentials entry wins on a slug both name) and
@@ -173,6 +178,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         jobs: Bool? = nil,
         credentials: Bool? = nil,
         view: Bool? = nil,
+        lean: Bool? = nil,
         sandboxCredentials: [SandboxCredential]? = nil
     ) {
         self.plan = plan
@@ -191,6 +197,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         self.jobs = jobs
         self.credentials = credentials
         self.view = view
+        self.lean = lean
         self.sandboxCredentials = sandboxCredentials
     }
 
@@ -211,6 +218,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         case jobs = "jobs"
         case credentials = "credentials"
         case view = "view"
+        case lean = "lean"
         case sandboxCredentials = "sandbox_credentials"
     }
 }
@@ -1908,6 +1916,12 @@ public struct ApiAgentRunRequest: Codable, Sendable {
     /// when the message posts into an existing chat (chat_id): a chat moves
     /// with POST /chats/{id}/project.
     public var projectId: String?
+    /// Remote binds the chat to one of the caller's remotes, by id or name:
+    /// its remote_exec and remote file tools take no remote argument and run
+    /// on it. A call that names a remote runs there. The caller must be
+    /// allowed to use the remote, when it is bound and on every call. Kept
+    /// on the chat; absent leaves the chat's as it is.
+    public var remote: String?
 
     public init(
         chatId: String? = nil,
@@ -1920,7 +1934,8 @@ public struct ApiAgentRunRequest: Codable, Sendable {
         context: [String: String]? = nil,
         infra: Infra? = nil,
         stream: Bool? = nil,
-        projectId: String? = nil
+        projectId: String? = nil,
+        remote: String? = nil
     ) {
         self.chatId = chatId
         self.agent = agent
@@ -1933,6 +1948,7 @@ public struct ApiAgentRunRequest: Codable, Sendable {
         self.infra = infra
         self.stream = stream
         self.projectId = projectId
+        self.remote = remote
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1947,6 +1963,7 @@ public struct ApiAgentRunRequest: Codable, Sendable {
         case infra = "infra"
         case stream = "stream"
         case projectId = "project_id"
+        case remote = "remote"
     }
 }
 
@@ -8239,6 +8256,9 @@ public struct EngineDTO: Codable, Sendable {
     @Indirect public var instance: InstanceDTO?
     @Indirect public var config: EngineConfig
     public var name: String
+    /// RemoteID is the computer the engine runs on, when it was made for one;
+    /// a list leaves those out with the filter remote_id is_null.
+    public var remoteId: String?
     public var apiUrl: String
     public var status: EngineStatus
     public var engineVersion: String
@@ -8259,6 +8279,10 @@ public struct EngineDTO: Codable, Sendable {
     /// Allocation is what the API has given out of the engine and what is
     /// left; only GET /engines/{id} works it out.
     @Indirect public var allocation: EngineAllocation?
+    /// Accepts is the new work the engine takes by its switches
+    /// (CapacityPolicy) and their defaults; present only while the platform
+    /// enforces them, from GET /engines/{id} and a capacity save.
+    @Indirect public var accepts: EngineAccepts?
     public var workers: [WorkerDTO]?
 
     public init(
@@ -8275,6 +8299,7 @@ public struct EngineDTO: Codable, Sendable {
         instance: InstanceDTO? = nil,
         config: EngineConfig,
         name: String = "",
+        remoteId: String? = nil,
         apiUrl: String = "",
         status: EngineStatus,
         engineVersion: String = "",
@@ -8285,6 +8310,7 @@ public struct EngineDTO: Codable, Sendable {
         capacity: EngineCapacity? = nil,
         capacityPolicy: EngineCapacityPolicy? = nil,
         allocation: EngineAllocation? = nil,
+        accepts: EngineAccepts? = nil,
         workers: [WorkerDTO]? = nil
     ) {
         self.id = id
@@ -8300,6 +8326,7 @@ public struct EngineDTO: Codable, Sendable {
         self.instance = instance
         self.config = config
         self.name = name
+        self.remoteId = remoteId
         self.apiUrl = apiUrl
         self.status = status
         self.engineVersion = engineVersion
@@ -8310,6 +8337,7 @@ public struct EngineDTO: Codable, Sendable {
         self.capacity = capacity
         self.capacityPolicy = capacityPolicy
         self.allocation = allocation
+        self.accepts = accepts
         self.workers = workers
     }
 
@@ -8327,6 +8355,7 @@ public struct EngineDTO: Codable, Sendable {
         case instance = "instance"
         case config = "config"
         case name = "name"
+        case remoteId = "remote_id"
         case apiUrl = "api_url"
         case status = "status"
         case engineVersion = "engine_version"
@@ -8337,6 +8366,7 @@ public struct EngineDTO: Codable, Sendable {
         case capacity = "capacity"
         case capacityPolicy = "capacity_policy"
         case allocation = "allocation"
+        case accepts = "accepts"
         case workers = "workers"
     }
 }
@@ -8972,32 +9002,76 @@ public struct AllocationRefusal: RawRepresentable, Codable, Hashable, Sendable {
     public static let allocationRefusedNoRoom = AllocationRefusal(rawValue: "no_room")
     public static let allocationRefusedNoSlot = AllocationRefusal(rawValue: "no_slot")
     public static let allocationRefusedNoGPU = AllocationRefusal(rawValue: "no_gpu")
+    /// AllocationRefusedKeptForGPUs: the room left would fit one but for
+    /// what is kept back for GPU work (AllocationRoom.KeptForGPUs).
+    public static let allocationRefusedKeptForGPUs = AllocationRefusal(rawValue: "kept_for_gpus")
 }
 
 /// AllocationNewSandboxes is what becomes of a new sandbox: whether the
 /// options let it in, and how many more of Size, the default one, fit now.
 /// Fits is 0 when Refused is set. The pool's quota and the team's limits,
 /// which are no engine's, are not counted.
+/// 
+/// Takes, Fits, Size and Refused are for the kind the engine takes by
+/// today's rule: GPU sandboxes on a GPU-sandbox engine, else the others.
+/// Sandboxes and GPUSandboxes answer for each kind, by the rule in force:
+/// the engine's switches once the platform enforces them (its accepts is
+/// present), else today's.
 public struct AllocationNewSandboxes: Codable, Sendable {
     public var takes: AllocationTakes
     public var fits: Int
     @Indirect public var size: AllocationAmount
     public var refused: AllocationRefusal?
+    /// Sandboxes are those that ask for no GPU.
+    @Indirect public var sandboxes: AllocationNewSandboxKind
+    /// GPUSandboxes are those that ask for a GPU; absent on an engine that
+    /// has no GPUs for sandboxes (EngineCapabilitySandboxGPUs).
+    @Indirect public var gpuSandboxes: AllocationNewSandboxKind?
 
     public init(
         takes: AllocationTakes,
         fits: Int = 0,
         size: AllocationAmount,
-        refused: AllocationRefusal? = nil
+        refused: AllocationRefusal? = nil,
+        sandboxes: AllocationNewSandboxKind,
+        gpuSandboxes: AllocationNewSandboxKind? = nil
     ) {
         self.takes = takes
+        self.fits = fits
+        self.size = size
+        self.refused = refused
+        self.sandboxes = sandboxes
+        self.gpuSandboxes = gpuSandboxes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case takes = "takes"
+        case fits = "fits"
+        case size = "size"
+        case refused = "refused"
+        case sandboxes = "sandboxes"
+        case gpuSandboxes = "gpu_sandboxes"
+    }
+}
+
+/// AllocationNewSandboxKind is how many more new sandboxes of one kind, of
+/// Size, its default, fit now. Fits is 0 when Refused is set.
+public struct AllocationNewSandboxKind: Codable, Sendable {
+    public var fits: Int
+    @Indirect public var size: AllocationAmount
+    public var refused: AllocationRefusal?
+
+    public init(
+        fits: Int = 0,
+        size: AllocationAmount,
+        refused: AllocationRefusal? = nil
+    ) {
         self.fits = fits
         self.size = size
         self.refused = refused
     }
 
     enum CodingKeys: String, CodingKey {
-        case takes = "takes"
         case fits = "fits"
         case size = "size"
         case refused = "refused"
@@ -9538,20 +9612,32 @@ public struct SandboxDisk: Codable, Sendable {
 }
 
 /// EngineCapacityPolicy is what the engine's owner set for its room from the
-/// app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
-/// the API may give out more than it has. The API applies it; the engine is
-/// told nothing but the CPU slots it gets at its next register. A nil field
-/// keeps the default.
+/// app (POST or PATCH /engines/{id}/capacity): which new work it takes and
+/// how far the API may give out more than it has. The API applies it; the
+/// engine is told nothing but the CPU slots it gets at its next register. A
+/// nil field keeps the default.
+/// 
+/// Tasks, GPUTasks, Sandboxes and GPUSandboxes are the switches for the four
+/// kinds of new work: apps without a GPU, apps with a GPU, sandboxes without
+/// a GPU, sandboxes with a GPU. Work already on the engine runs until it
+/// ends. Where one is nil the engine's hardware decides: an engine with GPUs
+/// takes GPU work only, one without CPU work only, and GPU sandboxes are
+/// off. The switches decide once the platform enforces them (the engine's
+/// accepts is then present); until then Sandboxes and GPUSandboxes work as
+/// they did, and Tasks and GPUTasks change nothing.
 public struct EngineCapacityPolicy: Codable, Sendable {
-    /// Sandboxes false keeps new sandboxes off the engine; boxes already on
-    /// it run until they stop. Nil is on, for an engine that reports
-    /// EngineCapabilitySandboxes.
+    /// Tasks: apps that ask for no GPU.
+    public var tasks: Bool?
+    /// GPUTasks: apps that ask for a GPU. While GPUSandboxes is on the
+    /// engine's GPUs are given to sandboxes, so it takes none, whatever
+    /// this says.
+    public var gpuTasks: Bool?
+    /// Sandboxes: sandboxes that ask for no GPU. Until the switches are
+    /// enforced, false keeps new sandboxes off the engine and nil is on.
     public var sandboxes: Bool?
-    /// GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
-    /// the sandboxes that ask for a GPU it has for them
-    /// (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
-    /// Sandboxes says. Nil or false, no sandbox that asks for a GPU is
-    /// placed on it.
+    /// GPUSandboxes: sandboxes that ask for a GPU the engine has for them
+    /// (EngineCapabilitySandboxGPUs). Until the switches are enforced, true
+    /// also keeps every other sandbox off the engine.
     public var gpuSandboxes: Bool?
     /// CPUOvercommit and MemoryOvercommit multiply the engine's allocatable
     /// for sandbox placement: 2 gives out twice its CPUs. Nil is the pool's
@@ -9566,12 +9652,16 @@ public struct EngineCapacityPolicy: Codable, Sendable {
     public var cpuSlots: Int?
 
     public init(
+        tasks: Bool? = nil,
+        gpuTasks: Bool? = nil,
         sandboxes: Bool? = nil,
         gpuSandboxes: Bool? = nil,
         cpuOvercommit: Double? = nil,
         memoryOvercommit: Double? = nil,
         cpuSlots: Int? = nil
     ) {
+        self.tasks = tasks
+        self.gpuTasks = gpuTasks
         self.sandboxes = sandboxes
         self.gpuSandboxes = gpuSandboxes
         self.cpuOvercommit = cpuOvercommit
@@ -9580,12 +9670,117 @@ public struct EngineCapacityPolicy: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case tasks = "tasks"
+        case gpuTasks = "gpu_tasks"
         case sandboxes = "sandboxes"
         case gpuSandboxes = "gpu_sandboxes"
         case cpuOvercommit = "cpu_overcommit"
         case memoryOvercommit = "memory_overcommit"
         case cpuSlots = "cpu_slots"
     }
+}
+
+/// EngineCapacityPatch is PATCH /engines/{id}/capacity: the fields of
+/// EngineCapacityPolicy to change, the same keys (a test holds them so). A field left out keeps what is stored,
+/// null puts it back to its default, a value sets it. It answers the engine.
+public struct EngineCapacityPatch: Codable, Sendable {
+    public var tasks: Bool?
+    public var gpuTasks: Bool?
+    public var sandboxes: Bool?
+    public var gpuSandboxes: Bool?
+    public var cpuOvercommit: Double?
+    public var memoryOvercommit: Double?
+    public var cpuSlots: Int?
+
+    public init(
+        tasks: Bool? = nil,
+        gpuTasks: Bool? = nil,
+        sandboxes: Bool? = nil,
+        gpuSandboxes: Bool? = nil,
+        cpuOvercommit: Double? = nil,
+        memoryOvercommit: Double? = nil,
+        cpuSlots: Int? = nil
+    ) {
+        self.tasks = tasks
+        self.gpuTasks = gpuTasks
+        self.sandboxes = sandboxes
+        self.gpuSandboxes = gpuSandboxes
+        self.cpuOvercommit = cpuOvercommit
+        self.memoryOvercommit = memoryOvercommit
+        self.cpuSlots = cpuSlots
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tasks = "tasks"
+        case gpuTasks = "gpu_tasks"
+        case sandboxes = "sandboxes"
+        case gpuSandboxes = "gpu_sandboxes"
+        case cpuOvercommit = "cpu_overcommit"
+        case memoryOvercommit = "memory_overcommit"
+        case cpuSlots = "cpu_slots"
+    }
+}
+
+/// EngineAccepts is the new work an engine takes now, by its switches
+/// (EngineCapacityPolicy) and their defaults. It is present only while the
+/// platform enforces the switches.
+public struct EngineAccepts: Codable, Sendable {
+    @Indirect public var tasks: AcceptsSwitch
+    @Indirect public var gpuTasks: AcceptsSwitch
+    @Indirect public var sandboxes: AcceptsSwitch
+    @Indirect public var gpuSandboxes: AcceptsSwitch
+
+    public init(
+        tasks: AcceptsSwitch,
+        gpuTasks: AcceptsSwitch,
+        sandboxes: AcceptsSwitch,
+        gpuSandboxes: AcceptsSwitch
+    ) {
+        self.tasks = tasks
+        self.gpuTasks = gpuTasks
+        self.sandboxes = sandboxes
+        self.gpuSandboxes = gpuSandboxes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tasks = "tasks"
+        case gpuTasks = "gpu_tasks"
+        case sandboxes = "sandboxes"
+        case gpuSandboxes = "gpu_sandboxes"
+    }
+}
+
+/// AcceptsSwitch is one switch: whether the engine takes that kind (On), and
+/// whether it would with the switch put back to its default (Default).
+/// Reason says why it does not take it while the switch says it may.
+public struct AcceptsSwitch: Codable, Sendable {
+    public var on: Bool
+    public var `default`: Bool
+    public var reason: AcceptsReason?
+
+    public init(
+        on: Bool = false,
+        `default`: Bool = false,
+        reason: AcceptsReason? = nil
+    ) {
+        self.on = on
+        self.`default` = `default`
+        self.reason = reason
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case on = "on"
+        case `default` = "default"
+        case reason = "reason"
+    }
+}
+
+/// AcceptsReason is AcceptsSwitch.Reason.
+public struct AcceptsReason: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let acceptsGPUsToSandboxes = AcceptsReason(rawValue: "gpus_given_to_sandboxes")
 }
 
 /// EngineCapacityLimit bounds a field of EngineCapacityPolicy.
@@ -18920,6 +19115,10 @@ public struct TaskDTO: Codable, Sendable {
     /// gateway, reported by the engine when the task ended. Absent for a
     /// task that ran without the gateway.
     @Indirect public var egress: TaskEgress?
+    /// Prompt is set on an agent's model call: hashes of what it sent and,
+    /// in prompt.prefix, whether it kept the chat's previous call's prompt
+    /// byte for byte. The per-message chain is stored, not sent.
+    @Indirect public var prompt: PromptRecord?
     public var sessionId: String?
     public var sessionTimeout: Int?
     /// AffinityOwner is AffinityKey.Owner, set only on a dispatch.
@@ -18975,6 +19174,7 @@ public struct TaskDTO: Codable, Sendable {
         logs: [TaskLog]? = nil,
         usageEvents: [UsageEventDTO]? = nil,
         egress: TaskEgress? = nil,
+        prompt: PromptRecord? = nil,
         sessionId: String? = nil,
         sessionTimeout: Int? = nil,
         affinityOwner: String? = nil,
@@ -19024,6 +19224,7 @@ public struct TaskDTO: Codable, Sendable {
         self.logs = logs
         self.usageEvents = usageEvents
         self.egress = egress
+        self.prompt = prompt
         self.sessionId = sessionId
         self.sessionTimeout = sessionTimeout
         self.affinityOwner = affinityOwner
@@ -19075,6 +19276,7 @@ public struct TaskDTO: Codable, Sendable {
         case logs = "logs"
         case usageEvents = "usage_events"
         case egress = "egress"
+        case prompt = "prompt"
         case sessionId = "session_id"
         case sessionTimeout = "session_timeout"
         case affinityOwner = "affinity_owner"
@@ -22467,6 +22669,12 @@ public struct ChatData: Codable, Sendable {
     /// (ApiAgentRunRequest.Infra, ChatSettingsRequest.Infra); a sub-agent's
     /// chat takes its parent's.
     public var infra: Infra?
+    /// Remote is the id of the remote the chat is bound to: its remote_exec
+    /// and remote file tools take no remote argument, and a call that names
+    /// none runs there. Set by whoever starts the chat (ApiAgentRunRequest.
+    /// Remote), after the same access check a call makes; every call checks
+    /// it again. A sub-agent's chat takes its parent's.
+    public var remote: String?
 
     public init(
         planSteps: [PlanStep]? = nil,
@@ -22475,7 +22683,8 @@ public struct ChatData: Codable, Sendable {
         disableHooks: Bool? = nil,
         strictness: ChatStrictness? = nil,
         client: String? = nil,
-        infra: Infra? = nil
+        infra: Infra? = nil,
+        remote: String? = nil
     ) {
         self.planSteps = planSteps
         self.memory = memory
@@ -22484,6 +22693,7 @@ public struct ChatData: Codable, Sendable {
         self.strictness = strictness
         self.client = client
         self.infra = infra
+        self.remote = remote
     }
 
     enum CodingKeys: String, CodingKey {
@@ -22494,6 +22704,7 @@ public struct ChatData: Codable, Sendable {
         case strictness = "strictness"
         case client = "client"
         case infra = "infra"
+        case remote = "remote"
     }
 }
 
@@ -24791,6 +25002,140 @@ public struct PolicySubject: RawRepresentable, Codable, Hashable, Sendable {
     public static let team = PolicySubject(rawValue: "team")
     public static let org = PolicySubject(rawValue: "org")
     public static let platform = PolicySubject(rawValue: "platform")
+}
+
+/// PromptRecord is what an agent's model call sent, as hashes, and how it
+/// compares with the chat's previous model call (models.HashPrompt,
+/// models.ComparePrompt). A provider's prompt cache reuses only a prefix that
+/// is byte-identical to an earlier request, so a prefix the loop rewrote shows
+/// here as a break.
+/// 
+/// Hashes are xxhash64 of the bytes in the task input, as 16 hex digits.
+public struct PromptRecord: Codable, Sendable {
+    /// Model is the app and version the call ran on (app_id@version).
+    public var model: String
+    /// Agent is the chat's agent version when the call was made.
+    public var agent: String?
+    /// Compaction is the chat's latest ready compaction marker.
+    public var compaction: String?
+    /// System is the hash of the system_prompt value.
+    public var system: String
+    /// Tools is the hash of the tools value.
+    public var tools: String
+    /// Messages counts the messages sent: the context and the prompt turn.
+    public var messages: Int
+    /// Chain holds chain hashes over the messages in send order:
+    /// h_i = xxhash(h_{i-1} || message i). With Stride 0 or 1 it has one per
+    /// message; above PromptChainCap messages it holds every Stride-th
+    /// (indexes Stride-1, 2*Stride-1, ...) and the last. Stored on the task,
+    /// left out of the API response.
+    public var chain: [String]?
+    public var stride: Int?
+    /// Prefix compares this call with the chat's previous model call. Nil
+    /// when there is none with a record.
+    @Indirect public var prefix: PromptPrefix?
+
+    public init(
+        model: String = "",
+        agent: String? = nil,
+        compaction: String? = nil,
+        system: String = "",
+        tools: String = "",
+        messages: Int = 0,
+        chain: [String]? = nil,
+        stride: Int? = nil,
+        prefix: PromptPrefix? = nil
+    ) {
+        self.model = model
+        self.agent = agent
+        self.compaction = compaction
+        self.system = system
+        self.tools = tools
+        self.messages = messages
+        self.chain = chain
+        self.stride = stride
+        self.prefix = prefix
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model = "model"
+        case agent = "agent"
+        case compaction = "compaction"
+        case system = "system"
+        case tools = "tools"
+        case messages = "messages"
+        case chain = "chain"
+        case stride = "stride"
+        case prefix = "prefix"
+    }
+}
+
+/// PromptPrefix is how a model call's prompt compares with the previous
+/// call's in the same chat.
+public struct PromptPrefix: Codable, Sendable {
+    public var prevTaskId: String
+    /// Kept is true when everything the previous call sent (model, system
+    /// prompt, tools, messages) is a byte-identical prefix of this call.
+    public var kept: Bool
+    public var modelSame: Bool
+    public var systemSame: Bool
+    public var toolsSame: Bool
+    /// MessagesKept is how many of the previous call's messages this call
+    /// sends unchanged, in place; MessagesPrev is how many it sent.
+    public var messagesKept: Int
+    public var messagesPrev: Int
+    /// FirstDiffIndex is the first message that differs (= MessagesKept),
+    /// nil when all were kept. FirstDiffApprox: the previous chain was
+    /// sampled, so the message differs at or after this index, before the
+    /// next sampled one.
+    public var firstDiffIndex: Int?
+    public var firstDiffApprox: Bool?
+    /// Broken is the first part, in send order, that differs: model,
+    /// system, tools or messages. Empty when Kept.
+    public var broken: String?
+    /// Reason labels an expected break (PromptBreak*). Empty when Kept, or
+    /// when nothing the loop knows of explains the break.
+    public var reason: String?
+
+    public init(
+        prevTaskId: String = "",
+        kept: Bool = false,
+        modelSame: Bool = false,
+        systemSame: Bool = false,
+        toolsSame: Bool = false,
+        messagesKept: Int = 0,
+        messagesPrev: Int = 0,
+        firstDiffIndex: Int? = nil,
+        firstDiffApprox: Bool? = nil,
+        broken: String? = nil,
+        reason: String? = nil
+    ) {
+        self.prevTaskId = prevTaskId
+        self.kept = kept
+        self.modelSame = modelSame
+        self.systemSame = systemSame
+        self.toolsSame = toolsSame
+        self.messagesKept = messagesKept
+        self.messagesPrev = messagesPrev
+        self.firstDiffIndex = firstDiffIndex
+        self.firstDiffApprox = firstDiffApprox
+        self.broken = broken
+        self.reason = reason
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case prevTaskId = "prev_task_id"
+        case kept = "kept"
+        case modelSame = "model_same"
+        case systemSame = "system_same"
+        case toolsSame = "tools_same"
+        case messagesKept = "messages_kept"
+        case messagesPrev = "messages_prev"
+        case firstDiffIndex = "first_diff_index"
+        case firstDiffApprox = "first_diff_approx"
+        case broken = "broken"
+        case reason = "reason"
+    }
 }
 
 /// FunctionKind is how an app function talks to its caller.

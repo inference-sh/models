@@ -52,6 +52,11 @@ class InternalToolsConfig(TypedDict, total=False):
     # it has the URL of. Only for a model that takes images or files. On
     # unless set to false.
     view: Optional[bool]
+    # Lean offers a smaller tool set: no tool takes the _action argument,
+    # and remote_list, remote_glob, remote_grep, view_files, job_list and
+    # job_message are not offered. Calls are handled as without it. Off
+    # unless set to true.
+    lean: Optional[bool]
     # SandboxCredentials is the old place of the agent's credentials
     # (AgentConfigInput.Credentials), still read: a write folds it into
     # credentials (a credentials entry wins on a slug both name) and
@@ -484,6 +489,12 @@ class ApiAgentRunRequest(TypedDict, total=False):
     # when the message posts into an existing chat (chat_id): a chat moves
     # with POST /chats/{id}/project.
     project_id: Optional[str]
+    # Remote binds the chat to one of the caller's remotes, by id or name:
+    # its remote_exec and remote file tools take no remote argument and run
+    # on it. A call that names a remote runs there. The caller must be
+    # allowed to use the remote, when it is bound and on every call. Kept
+    # on the chat; absent leaves the chat's as it is.
+    remote: str
 
 class CreateAgentMessageResponse(TypedDict, total=False):
     user_message: Optional[ChatMessageDTO]
@@ -2208,12 +2219,9 @@ class AllocationSandboxGPUs(TypedDict, total=False):
     sandboxes: int
     free: int
 
-# AllocationNewSandboxes is what becomes of a new sandbox: whether the
-# options let it in, and how many more of Size, the default one, fit now.
-# Fits is 0 when Refused is set. The pool's quota and the team's limits,
-# which are no engine's, are not counted.
-class AllocationNewSandboxes(TypedDict, total=False):
-    takes: AllocationTakes
+# AllocationNewSandboxKind is how many more new sandboxes of one kind, of
+# Size, its default, fit now. Fits is 0 when Refused is set.
+class AllocationNewSandboxKind(TypedDict, total=False):
     fits: int
     size: AllocationAmount
     refused: AllocationRefusal
@@ -2369,20 +2377,32 @@ class SandboxDisk(TypedDict, total=False):
     froze: int
 
 # EngineCapacityPolicy is what the engine's owner set for its room from the
-# app (POST /engines/{id}/capacity): whether it hosts sandboxes and how far
-# the API may give out more than it has. The API applies it; the engine is
-# told nothing but the CPU slots it gets at its next register. A nil field
-# keeps the default.
+# app (POST or PATCH /engines/{id}/capacity): which new work it takes and
+# how far the API may give out more than it has. The API applies it; the
+# engine is told nothing but the CPU slots it gets at its next register. A
+# nil field keeps the default.
+# 
+# Tasks, GPUTasks, Sandboxes and GPUSandboxes are the switches for the four
+# kinds of new work: apps without a GPU, apps with a GPU, sandboxes without
+# a GPU, sandboxes with a GPU. Work already on the engine runs until it
+# ends. Where one is nil the engine's hardware decides: an engine with GPUs
+# takes GPU work only, one without CPU work only, and GPU sandboxes are
+# off. The switches decide once the platform enforces them (the engine's
+# accepts is then present); until then Sandboxes and GPUSandboxes work as
+# they did, and Tasks and GPUTasks change nothing.
 class EngineCapacityPolicy(TypedDict, total=False):
-    # Sandboxes false keeps new sandboxes off the engine; boxes already on
-    # it run until they stop. Nil is on, for an engine that reports
-    # EngineCapabilitySandboxes.
+    # Tasks: apps that ask for no GPU.
+    tasks: Optional[bool]
+    # GPUTasks: apps that ask for a GPU. While GPUSandboxes is on the
+    # engine's GPUs are given to sandboxes, so it takes none, whatever
+    # this says.
+    gpu_tasks: Optional[bool]
+    # Sandboxes: sandboxes that ask for no GPU. Until the switches are
+    # enforced, false keeps new sandboxes off the engine and nil is on.
     sandboxes: Optional[bool]
-    # GPUSandboxes true makes the engine a GPU-sandbox engine: it takes
-    # the sandboxes that ask for a GPU it has for them
-    # (EngineCapabilitySandboxGPUs) and no other sandbox, whatever
-    # Sandboxes says. Nil or false, no sandbox that asks for a GPU is
-    # placed on it.
+    # GPUSandboxes: sandboxes that ask for a GPU the engine has for them
+    # (EngineCapabilitySandboxGPUs). Until the switches are enforced, true
+    # also keeps every other sandbox off the engine.
     gpu_sandboxes: Optional[bool]
     # CPUOvercommit and MemoryOvercommit multiply the engine's allocatable
     # for sandbox placement: 2 gives out twice its CPUs. Nil is the pool's
@@ -2395,6 +2415,35 @@ class EngineCapacityPolicy(TypedDict, total=False):
     # Each slot runs one app task, or holds one sandbox on an engine on
     # slots. Nil is the engine's count.
     cpu_slots: Optional[int]
+
+# EngineCapacityPatch is PATCH /engines/{id}/capacity: the fields of
+# EngineCapacityPolicy to change, the same keys (a test holds them so). A field left out keeps what is stored,
+# null puts it back to its default, a value sets it. It answers the engine.
+class EngineCapacityPatch(TypedDict, total=False):
+    tasks: Optional[bool]
+    gpu_tasks: Optional[bool]
+    sandboxes: Optional[bool]
+    gpu_sandboxes: Optional[bool]
+    cpu_overcommit: Optional[float]
+    memory_overcommit: Optional[float]
+    cpu_slots: Optional[int]
+
+# EngineAccepts is the new work an engine takes now, by its switches
+# (EngineCapacityPolicy) and their defaults. It is present only while the
+# platform enforces the switches.
+class EngineAccepts(TypedDict, total=False):
+    tasks: AcceptsSwitch
+    gpu_tasks: AcceptsSwitch
+    sandboxes: AcceptsSwitch
+    gpu_sandboxes: AcceptsSwitch
+
+# AcceptsSwitch is one switch: whether the engine takes that kind (On), and
+# whether it would with the switch put back to its default (Default).
+# Reason says why it does not take it while the switch says it may.
+class AcceptsSwitch(TypedDict, total=False):
+    on: bool
+    default: bool
+    reason: AcceptsReason
 
 # FeatureAccess is whether the caller's team may use feature gate
 # Resource, as the API decides it (CheckFeatureGate): what a client shows.
@@ -4926,6 +4975,12 @@ class ChatData(TypedDict, total=False):
     # (ApiAgentRunRequest.Infra, ChatSettingsRequest.Infra); a sub-agent's
     # chat takes its parent's.
     infra: Infra
+    # Remote is the id of the remote the chat is bound to: its remote_exec
+    # and remote file tools take no remote argument, and a call that names
+    # none runs there. Set by whoever starts the chat (ApiAgentRunRequest.
+    # Remote), after the same access check a call makes; every call checks
+    # it again. A sub-agent's chat takes its parent's.
+    remote: str
 
 # PlanStep represents a step in an agent's execution plan
 class PlanStep(TypedDict, total=False):
@@ -5264,6 +5319,64 @@ class LLMContextMessage(TypedDict, total=False):
     tools: Optional[List[Tool]]
     tool_calls: Optional[List[ToolCall]]
     tool_call_id: Optional[str]
+
+# PromptRecord is what an agent's model call sent, as hashes, and how it
+# compares with the chat's previous model call (models.HashPrompt,
+# models.ComparePrompt). A provider's prompt cache reuses only a prefix that
+# is byte-identical to an earlier request, so a prefix the loop rewrote shows
+# here as a break.
+# 
+# Hashes are xxhash64 of the bytes in the task input, as 16 hex digits.
+class PromptRecord(TypedDict, total=False):
+    # Model is the app and version the call ran on (app_id@version).
+    model: str
+    # Agent is the chat's agent version when the call was made.
+    agent: str
+    # Compaction is the chat's latest ready compaction marker.
+    compaction: str
+    # System is the hash of the system_prompt value.
+    system: str
+    # Tools is the hash of the tools value.
+    tools: str
+    # Messages counts the messages sent: the context and the prompt turn.
+    messages: int
+    # Chain holds chain hashes over the messages in send order:
+    # h_i = xxhash(h_{i-1} || message i). With Stride 0 or 1 it has one per
+    # message; above PromptChainCap messages it holds every Stride-th
+    # (indexes Stride-1, 2*Stride-1, ...) and the last. Stored on the task,
+    # left out of the API response.
+    chain: List[str]
+    stride: int
+    # Prefix compares this call with the chat's previous model call. Nil
+    # when there is none with a record.
+    prefix: Optional[PromptPrefix]
+
+# PromptPrefix is how a model call's prompt compares with the previous
+# call's in the same chat.
+class PromptPrefix(TypedDict, total=False):
+    prev_task_id: str
+    # Kept is true when everything the previous call sent (model, system
+    # prompt, tools, messages) is a byte-identical prefix of this call.
+    kept: bool
+    model_same: bool
+    system_same: bool
+    tools_same: bool
+    # MessagesKept is how many of the previous call's messages this call
+    # sends unchanged, in place; MessagesPrev is how many it sent.
+    messages_kept: int
+    messages_prev: int
+    # FirstDiffIndex is the first message that differs (= MessagesKept),
+    # nil when all were kept. FirstDiffApprox: the previous chain was
+    # sampled, so the message differs at or after this index, before the
+    # next sampled one.
+    first_diff_index: Optional[int]
+    first_diff_approx: bool
+    # Broken is the first part, in send order, that differs: model,
+    # system, tools or messages. Empty when Kept.
+    broken: str
+    # Reason labels an expected break (PromptBreak*). Empty when Kept, or
+    # when nothing the loop knows of explains the break.
+    reason: str
 
 # DeltaEvent is the generic streaming envelope on the NDJSON wire.
 # Delta is raw bytes — consumers parse based on context.
@@ -6186,6 +6299,9 @@ class EngineDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     instance: Optional[InstanceDTO]
     config: EngineConfig
     name: str
+    # RemoteID is the computer the engine runs on, when it was made for one;
+    # a list leaves those out with the filter remote_id is_null.
+    remote_id: Optional[str]
     api_url: str
     status: EngineStatus
     engine_version: str
@@ -6206,6 +6322,10 @@ class EngineDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # Allocation is what the API has given out of the engine and what is
     # left; only GET /engines/{id} works it out.
     allocation: Optional[EngineAllocation]
+    # Accepts is the new work the engine takes by its switches
+    # (CapacityPolicy) and their defaults; present only while the platform
+    # enforces them, from GET /engines/{id} and a capacity save.
+    accepts: Optional[EngineAccepts]
     workers: List[Optional[WorkerDTO]]
 
 # EngineSummary is a lightweight engine response embedded in tasks.
@@ -6712,6 +6832,10 @@ class TaskDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     # gateway, reported by the engine when the task ended. Absent for a
     # task that ran without the gateway.
     egress: Optional[TaskEgress]
+    # Prompt is set on an agent's model call: hashes of what it sent and,
+    # in prompt.prefix, whether it kept the chat's previous call's prompt
+    # byte for byte. The per-message chain is stored, not sent.
+    prompt: Optional[PromptRecord]
     session_id: Optional[str]
     session_timeout: Optional[int]
     # AffinityOwner is AffinityKey.Owner, set only on a dispatch.
@@ -6754,6 +6878,24 @@ class UsageEventDTO(BaseModelDTO, PermissionModelDTO, TypedDict, total=False):
     model: str
     quantity: int
     unit: str
+
+# AllocationNewSandboxes is what becomes of a new sandbox: whether the
+# options let it in, and how many more of Size, the default one, fit now.
+# Fits is 0 when Refused is set. The pool's quota and the team's limits,
+# which are no engine's, are not counted.
+# 
+# Takes, Fits, Size and Refused are for the kind the engine takes by
+# today's rule: GPU sandboxes on a GPU-sandbox engine, else the others.
+# Sandboxes and GPUSandboxes answer for each kind, by the rule in force:
+# the engine's switches once the platform enforces them (its accepts is
+# present), else today's.
+class AllocationNewSandboxes(AllocationNewSandboxKind, TypedDict, total=False):
+    takes: AllocationTakes
+    # Sandboxes are those that ask for no GPU.
+    sandboxes: AllocationNewSandboxKind
+    # GPUSandboxes are those that ask for a GPU; absent on an engine that
+    # has no GPUs for sandboxes (EngineCapabilitySandboxGPUs).
+    gpu_sandboxes: Optional[AllocationNewSandboxKind]
 
 # ConnectionInfo is the caller's standing with a server: their login's
 # status (connected, expired, error; "" when they hold none) and whose it
@@ -7202,6 +7344,9 @@ class AllocationRefusal(str, Enum):
     ALLOCATION_REFUSED_NO_ROOM = "no_room"
     ALLOCATION_REFUSED_NO_SLOT = "no_slot"
     ALLOCATION_REFUSED_NO_GPU = "no_gpu"
+    # AllocationRefusedKeptForGPUs: the room left would fit one but for
+    # what is kept back for GPU work (AllocationRoom.KeptForGPUs).
+    ALLOCATION_REFUSED_KEPT_FOR_GP_US = "kept_for_gpus"
 
 class EngineCapability(str, Enum):
     # EngineCapabilityEgressGateway: the engine runs its sandboxes behind
@@ -7359,6 +7504,11 @@ class SandboxDiskLimit(IntEnum):
     DEFAULT_SANDBOX_DISK_RESERVE_MI_B = 2 << 10
     MIN_SANDBOX_DISK_RESERVE_MI_B = 1 << 10
     MAX_SANDBOX_DISK_OVERCOMMIT = 1000
+
+# AcceptsGPUsToSandboxes: the engine gives its GPUs to sandboxes
+# (gpu_sandboxes), so it takes no app that asks for one.
+class AcceptsReason(str, Enum):
+    ACCEPTS_GP_US_TO_SANDBOXES = "gpus_given_to_sandboxes"
 
 # MaxOvercommit and MaxCPUSlots bound what EngineCapacityPolicy may say.
 class EngineCapacityLimit(IntEnum):
