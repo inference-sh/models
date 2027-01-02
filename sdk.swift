@@ -16457,26 +16457,18 @@ public struct StartSandboxRequest: Codable, Sendable {
     /// kept disk stays valid; a disk made over the old image is dropped,
     /// and it starts on a new one.
     public var upgradeImage: Bool?
-    /// WaitForStartSlot: past the plan's sandbox starts a minute
-    /// (sandbox_starts_per_min), the start waits instead of being refused.
-    /// The sandbox stays pending ("waiting for a start slot") and starts
-    /// when the next minute's slot frees. Agents' sandbox_start sets it.
-    public var waitForStartSlot: Bool?
 
     public init(
         freshDisk: Bool? = nil,
-        upgradeImage: Bool? = nil,
-        waitForStartSlot: Bool? = nil
+        upgradeImage: Bool? = nil
     ) {
         self.freshDisk = freshDisk
         self.upgradeImage = upgradeImage
-        self.waitForStartSlot = waitForStartSlot
     }
 
     enum CodingKeys: String, CodingKey {
         case freshDisk = "fresh_disk"
         case upgradeImage = "upgrade_image"
-        case waitForStartSlot = "wait_for_start_slot"
     }
 }
 
@@ -16552,12 +16544,6 @@ public struct CreateSandboxRequest: Codable, Sendable {
     /// (false): a stop drops the disk, and the next start begins on a new
     /// one from the image, with the same id and remote.
     public var keepDisk: Bool?
-    /// WaitForStartSlot: past the plan's sandbox starts a minute
-    /// (sandbox_starts_per_min), the sandbox is made anyway and waits,
-    /// pending ("waiting for a start slot"), until the next minute's slot
-    /// frees, instead of the create being refused (429). The plan's other
-    /// limits still refuse. Agents' sandbox_create sets it.
-    public var waitForStartSlot: Bool?
     /// APIScopes is the inference.sh access the box gets beyond running
     /// its remote: reads, apps:execute, files:write and apps:write, cut to
     /// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -16597,7 +16583,6 @@ public struct CreateSandboxRequest: Codable, Sendable {
         idleTimeoutSeconds: Int? = nil,
         fromSnapshotId: String? = nil,
         keepDisk: Bool? = nil,
-        waitForStartSlot: Bool? = nil,
         apiScopes: [Scope]? = nil,
         image: SandboxImage? = nil,
         gpu: AppGPUResource? = nil
@@ -16612,7 +16597,6 @@ public struct CreateSandboxRequest: Codable, Sendable {
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.fromSnapshotId = fromSnapshotId
         self.keepDisk = keepDisk
-        self.waitForStartSlot = waitForStartSlot
         self.apiScopes = apiScopes
         self.image = image
         self.gpu = gpu
@@ -16629,7 +16613,6 @@ public struct CreateSandboxRequest: Codable, Sendable {
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case fromSnapshotId = "from_snapshot_id"
         case keepDisk = "keep_disk"
-        case waitForStartSlot = "wait_for_start_slot"
         case apiScopes = "api_scopes"
         case image = "image"
         case gpu = "gpu"
@@ -24702,9 +24685,6 @@ public struct EntitlementResource: RawRepresentable, Codable, Hashable, Sendable
     /// none (LimitClosed): GPU sandboxes are the Enterprise plan's, or a
     /// team's own override.
     public static let resourceSandboxGPUs = EntitlementResource(rawValue: "sandbox_gpus")
-    /// ResourceSandboxStartsPerMin is how many sandboxes a team may create
-    /// or start in a minute.
-    public static let resourceSandboxStartsPerMin = EntitlementResource(rawValue: "sandbox_starts_per_min")
     /// ResourceSandboxKeptDisks is how many stopped sandboxes may keep their
     /// disk at once. It only warns: past it a stop still keeps its disk.
     public static let resourceSandboxKeptDisks = EntitlementResource(rawValue: "sandbox_kept_disks")

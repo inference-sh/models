@@ -8118,11 +8118,6 @@ type StartSandboxRequest struct {
 	// kept disk stays valid; a disk made over the old image is dropped,
 	// and it starts on a new one.
 	UpgradeImage bool `json:"upgrade_image,omitempty"`
-	// WaitForStartSlot: past the plan's sandbox starts a minute
-	// (sandbox_starts_per_min), the start waits instead of being refused.
-	// The sandbox stays pending ("waiting for a start slot") and starts
-	// when the next minute's slot frees. Agents' sandbox_start sets it.
-	WaitForStartSlot bool `json:"wait_for_start_slot,omitempty"`
 }
 
 // StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
@@ -8181,12 +8176,6 @@ type CreateSandboxRequest struct {
 	// (false): a stop drops the disk, and the next start begins on a new
 	// one from the image, with the same id and remote.
 	KeepDisk bool `json:"keep_disk,omitempty"`
-	// WaitForStartSlot: past the plan's sandbox starts a minute
-	// (sandbox_starts_per_min), the sandbox is made anyway and waits,
-	// pending ("waiting for a start slot"), until the next minute's slot
-	// frees, instead of the create being refused (429). The plan's other
-	// limits still refuse. Agents' sandbox_create sets it.
-	WaitForStartSlot bool `json:"wait_for_start_slot,omitempty"`
 	// APIScopes is the inference.sh access the box gets beyond running
 	// its remote: reads, apps:execute, files:write and apps:write, cut to
 	// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -14968,9 +14957,6 @@ const (
 	// none (LimitClosed): GPU sandboxes are the Enterprise plan's, or a
 	// team's own override.
 	ResourceSandboxGPUs EntitlementResource = "sandbox_gpus"
-	// ResourceSandboxStartsPerMin is how many sandboxes a team may create
-	// or start in a minute.
-	ResourceSandboxStartsPerMin EntitlementResource = "sandbox_starts_per_min"
 	// ResourceSandboxKeptDisks is how many stopped sandboxes may keep their
 	// disk at once. It only warns: past it a stop still keeps its disk.
 	ResourceSandboxKeptDisks EntitlementResource = "sandbox_kept_disks"
