@@ -7546,13 +7546,6 @@ export interface StartSandboxRequest {
    * and it starts on a new one.
    */
   upgrade_image?: boolean;
-  /**
-   * WaitForStartSlot: past the plan's sandbox starts a minute
-   * (sandbox_starts_per_min), the start waits instead of being refused.
-   * The sandbox stays pending ("waiting for a start slot") and starts
-   * when the next minute's slot frees. Agents' sandbox_start sets it.
-   */
-  wait_for_start_slot?: boolean;
 }
 /**
  * StopSandboxRequest is POST /sandboxes/{id}/stop; the body is optional.
@@ -7629,14 +7622,6 @@ export interface CreateSandboxRequest {
    * one from the image, with the same id and remote.
    */
   keep_disk?: boolean;
-  /**
-   * WaitForStartSlot: past the plan's sandbox starts a minute
-   * (sandbox_starts_per_min), the sandbox is made anyway and waits,
-   * pending ("waiting for a start slot"), until the next minute's slot
-   * frees, instead of the create being refused (429). The plan's other
-   * limits still refuse. Agents' sandbox_create sets it.
-   */
-  wait_for_start_slot?: boolean;
   /**
    * APIScopes is the inference.sh access the box gets beyond running
    * its remote: reads, apps:execute, files:write and apps:write, cut to
@@ -12167,7 +12152,6 @@ export type EntitlementResource =
   | "sandbox_vcpus"
   | "sandbox_max_vcpus"
   | "sandbox_gpus"
-  | "sandbox_starts_per_min"
   | "sandbox_kept_disks"
   | "sandbox_snapshots"
   | "private_apps"
@@ -12212,11 +12196,6 @@ export const ResourceSandboxMaxVCPUs: EntitlementResource = "sandbox_max_vcpus";
  * team's own override.
  */
 export const ResourceSandboxGPUs: EntitlementResource = "sandbox_gpus";
-/**
- * ResourceSandboxStartsPerMin is how many sandboxes a team may create
- * or start in a minute.
- */
-export const ResourceSandboxStartsPerMin: EntitlementResource = "sandbox_starts_per_min";
 /**
  * ResourceSandboxKeptDisks is how many stopped sandboxes may keep their
  * disk at once. It only warns: past it a stop still keeps its disk.
